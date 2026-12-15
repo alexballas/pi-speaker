@@ -1,10 +1,11 @@
 package main
 
 import (
-	"bufio"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,25 +16,49 @@ import (
 
 func systemBus() (*dbus.Conn, error) { return dbus.SystemBus() }
 
-// unitState returns systemd's ActiveState and UnitFileState over D-Bus (no fork per unit).
-func unitState(conn *dbus.Conn, name string) (active, file string) {
+// systemdManager is the object all unit calls go through.
+func systemdManager(conn *dbus.Conn) dbus.BusObject {
+	return conn.Object("org.freedesktop.systemd1", "/org/freedesktop/systemd1")
+}
+
+// unitActiveStates returns systemd's ActiveState for each unit in one D-Bus round trip
+// ("unknown" when the bus or the unit is unavailable). ListUnitsByNames loads units that
+// are not loaded, like LoadUnit, so a stopped unit reads "inactive".
+func unitActiveStates(conn *dbus.Conn, names []string) []string {
+	states := make([]string, len(names))
+	for i := range states {
+		states[i] = "unknown"
+	}
 	if conn == nil {
-		return "unknown", ""
+		return states
 	}
-	var p dbus.ObjectPath
-	err := conn.Object("org.freedesktop.systemd1", "/org/freedesktop/systemd1").
-		Call("org.freedesktop.systemd1.Manager.LoadUnit", 0, name).Store(&p)
-	if err != nil {
-		return "unknown", ""
+	var units []struct {
+		Name, Description, LoadState, ActiveState, SubState, Following string
+		Path                                                           dbus.ObjectPath
+		JobID                                                          uint32
+		JobType                                                        string
+		JobPath                                                        dbus.ObjectPath
 	}
-	o := conn.Object("org.freedesktop.systemd1", p)
-	if v, err := o.GetProperty("org.freedesktop.systemd1.Unit.ActiveState"); err == nil {
-		active, _ = v.Value().(string)
+	if err := systemdManager(conn).Call("org.freedesktop.systemd1.Manager.ListUnitsByNames", 0, names).Store(&units); err != nil {
+		return states
 	}
-	if v, err := o.GetProperty("org.freedesktop.systemd1.Unit.UnitFileState"); err == nil {
-		file, _ = v.Value().(string)
+	for i, n := range names {
+		for _, u := range units {
+			if u.Name == n {
+				states[i] = u.ActiveState
+			}
+		}
 	}
-	return
+	return states
+}
+
+// unitFileState is "enabled", "static", "disabled", ...; "" if the unit is unknown.
+func unitFileState(conn *dbus.Conn, name string) string {
+	var s string
+	if conn == nil || systemdManager(conn).Call("org.freedesktop.systemd1.Manager.GetUnitFileState", 0, name).Store(&s) != nil {
+		return ""
+	}
+	return s
 }
 
 type BootTimes struct {
@@ -41,11 +66,23 @@ type BootTimes struct {
 	UserspaceMs int64 `json:"userspaceMs"`
 }
 
+// Boot timestamps never change once boot has finished, so they are read only once.
+var bootCache struct {
+	sync.Mutex
+	b  BootTimes
+	ok bool
+}
+
 func bootTimes(conn *dbus.Conn) (b BootTimes) {
 	if conn == nil {
 		return
 	}
-	o := conn.Object("org.freedesktop.systemd1", "/org/freedesktop/systemd1")
+	bootCache.Lock()
+	defer bootCache.Unlock()
+	if bootCache.ok {
+		return bootCache.b
+	}
+	o := systemdManager(conn)
 	get := func(p string) int64 {
 		v, err := o.GetProperty("org.freedesktop.systemd1.Manager." + p)
 		if err != nil {
@@ -59,6 +96,7 @@ func bootTimes(conn *dbus.Conn) (b BootTimes) {
 	if fin > us {
 		b.UserspaceMs = (fin - us) / 1000
 	}
+	bootCache.b, bootCache.ok = b, fin > 0 // 0 = still booting
 	return
 }
 
@@ -70,27 +108,27 @@ type Card struct {
 
 var cardLineRe = regexp.MustCompile(`^\s*\d+\s+\[(\S+)\s*\]:\s*(.*)$`)
 
+// Mixer lists only change when a card comes or goes, so they are cached for as long as
+// /proc/asound/cards reads the same.
 var mixerCache struct {
 	sync.Mutex
-	m map[string][]string
-	t time.Time
+	m   map[string][]string
+	key string
 }
 
 func soundCards() []Card {
-	f, err := os.Open("/proc/asound/cards")
+	b, err := os.ReadFile("/proc/asound/cards")
 	if err != nil {
 		return nil
 	}
-	defer f.Close()
 	mixerCache.Lock()
 	defer mixerCache.Unlock()
-	if time.Since(mixerCache.t) > 30*time.Second {
-		mixerCache.m, mixerCache.t = map[string][]string{}, time.Now()
+	if string(b) != mixerCache.key {
+		mixerCache.m, mixerCache.key = map[string][]string{}, string(b)
 	}
 	var cards []Card
-	sc := bufio.NewScanner(f)
-	for sc.Scan() {
-		m := cardLineRe.FindStringSubmatch(sc.Text())
+	for _, l := range strings.Split(string(b), "\n") {
+		m := cardLineRe.FindStringSubmatch(l)
 		if m == nil {
 			continue
 		}
@@ -100,8 +138,9 @@ func soundCards() []Card {
 		}
 		mixers, ok := mixerCache.m[m[1]]
 		if !ok {
-			mixers = hwMixers(m[1])
-			mixerCache.m[m[1]] = mixers
+			if mixers, ok = hwMixers(m[1]); ok {
+				mixerCache.m[m[1]] = mixers
+			}
 		}
 		cards = append(cards, Card{ID: m[1], Name: name, Mixers: mixers})
 	}
@@ -111,14 +150,19 @@ func soundCards() []Card {
 var mixerNameRe = regexp.MustCompile(`^Simple mixer control '([^']+)',0`)
 
 // hwMixers lists the card's playback volume controls (our own softvol excluded).
-func hwMixers(card string) []string {
+// ok is false if amixer failed, so the empty answer is not cached.
+func hwMixers(card string) (mixers []string, ok bool) {
 	out, err := exec.Command("amixer", "-c", card, "scontents").Output()
 	if err != nil {
-		return []string{}
+		return []string{}, false
 	}
+	return parseMixers(string(out)), true
+}
+
+func parseMixers(out string) []string {
 	mixers := []string{}
 	cur := ""
-	for _, l := range strings.Split(string(out), "\n") {
+	for _, l := range strings.Split(out, "\n") {
 		if m := mixerNameRe.FindStringSubmatch(l); m != nil {
 			cur = m[1]
 			continue
@@ -144,15 +188,8 @@ func volumeControl(c Config) string {
 
 var pctRe = regexp.MustCompile(`\[(\d+)%\]`)
 
-// getVolume returns -1 when there is no usable control (no card, or softvol not created yet).
-func getVolume(c Config) int {
-	if c.Output == "" {
-		return -1
-	}
-	out, err := exec.Command("amixer", "-M", "-c", c.Output, "sget", volumeControl(c)).Output()
-	if err != nil {
-		return -1
-	}
+// parsePct reads the first channel's -M mapped percentage from amixer's control listing.
+func parsePct(out []byte) int {
 	m := pctRe.FindSubmatch(out)
 	if m == nil {
 		return -1
@@ -161,50 +198,157 @@ func getVolume(c Config) int {
 	return v
 }
 
-func setVolume(c Config, v int) error {
-	v = max(0, min(100, v))
-	err := exec.Command("amixer", "-q", "-M", "-c", c.Output, "sset", volumeControl(c), strconv.Itoa(v)+"%").Run()
-	if err == nil {
-		go exec.Command("alsactl", "store").Run()
+// getVolume returns -1 when there is no usable control (no card, or softvol not created yet).
+// In serve, the value is reused until the card reports a control change (see volctl.go).
+func getVolume(c Config) int {
+	if c.Output == "" {
+		return -1
 	}
-	return err
+	key := c.Output + "\x00" + volumeControl(c)
+	if v, ok := volCache.get(key); ok {
+		return v
+	}
+	out, err := exec.Command("amixer", "-M", "-c", c.Output, "sget", volumeControl(c)).Output()
+	if err != nil {
+		return -1
+	}
+	v := parsePct(out)
+	volCache.put(key, v)
+	return v
+}
+
+// setVolume returns the new value as amixer reports it (the -M mapped percentage), so no
+// second amixer run is needed to read it back.
+func setVolume(c Config, v int) (int, error) {
+	v = max(0, min(100, v))
+	out, err := exec.Command("amixer", "-M", "-c", c.Output, "sset", volumeControl(c), strconv.Itoa(v)+"%").Output()
+	if err != nil {
+		return -1, err
+	}
+	storeSoon()
+	if got := parsePct(out); got >= 0 {
+		return got, nil
+	}
+	return getVolume(c), nil
+}
+
+// storeSoon persists the mixer state once the user stops moving the slider, instead of
+// rewriting /var/lib/alsa/asound.state on the SD card for every change. alsa-restore.service
+// also stores it at shutdown.
+var alsaStore struct {
+	sync.Mutex
+	t *time.Timer
+}
+
+const alsaStoreDelay = 5 * time.Second
+
+func storeSoon() {
+	alsaStore.Lock()
+	defer alsaStore.Unlock()
+	if alsaStore.t == nil {
+		alsaStore.t = time.AfterFunc(alsaStoreDelay, func() { exec.Command("alsactl", "store").Run() })
+	} else {
+		alsaStore.t.Reset(alsaStoreDelay)
+	}
+}
+
+// Paths, as variables so tests can use a fake tree.
+var (
+	procRoot   = "/proc"
+	cgroupRoot = "/sys/fs/cgroup/system.slice"
+)
+
+// The receivers' players, each in its own systemd cgroup.
+var playerUnits = []struct{ unit, label string }{
+	{"shairport-sync.service", "AirPlay"},
+	{"mpd.service", "UPnP"},
+	{"bluealsa-aplay.service", "Bluetooth"},
 }
 
 // playingSources finds which processes hold a playback PCM open; with dmix every client
 // opens the hw device, so this tells us exactly which receivers are producing sound.
+// Cheap paths first: nothing can be playing when every playback substream is closed
+// (dmix closes the hw substream with its last client), and otherwise only the players'
+// own fds are looked at. Every fd of every process is read only if neither explains the
+// open substreams (an unknown player).
 func playingSources() []string {
-	labels := map[string]string{
-		"shairport-sync": "AirPlay",
-		"mpd":            "UPnP",
-		"bluealsa-aplay": "Bluetooth",
+	subs, _ := filepath.Glob(procRoot + "/asound/card*/pcm*p/sub*/status")
+	open := 0
+	for _, f := range subs {
+		if readTrim(f) != "closed" {
+			open++
+		}
 	}
-	var found []string
+	if len(subs) == 0 {
+		return scanPlaying() // no substream status files to go by (no card)
+	}
+	if open == 0 {
+		return []string{}
+	}
+	type hit struct{ pid, label string }
+	var hits []hit
+	for _, u := range playerUnits {
+		b, err := os.ReadFile(cgroupRoot + "/" + u.unit + "/cgroup.procs")
+		if err != nil {
+			continue // unit not running
+		}
+		pids := strings.Fields(string(b))
+		sort.Strings(pids) // same order as a /proc scan
+		for _, pid := range pids {
+			if holdsPlayback(pid) {
+				hits = append(hits, hit{pid, u.label})
+				break
+			}
+		}
+	}
+	if len(hits) == 0 || open > len(hits) {
+		return scanPlaying()
+	}
+	sort.Slice(hits, func(i, j int) bool { return hits[i].pid < hits[j].pid })
+	found := []string{}
+	for _, h := range hits {
+		found = append(found, h.label)
+	}
+	return found
+}
+
+// holdsPlayback reports whether the process has a playback PCM device open.
+func holdsPlayback(pid string) bool {
+	fds, err := os.ReadDir(procRoot + "/" + pid + "/fd")
+	if err != nil {
+		return false
+	}
+	for _, fd := range fds {
+		t, err := os.Readlink(procRoot + "/" + pid + "/fd/" + fd.Name())
+		if err == nil && strings.HasPrefix(t, "/dev/snd/pcmC") && strings.HasSuffix(t, "p") {
+			return true
+		}
+	}
+	return false
+}
+
+// scanPlaying checks every process, labelled by command name ("aplay" is speakerd's own
+// softvol initialisation and is left out).
+func scanPlaying() []string {
+	labels := map[string]string{}
+	for _, u := range playerUnits {
+		labels[strings.TrimSuffix(u.unit, ".service")] = u.label
+	}
+	found := []string{}
 	seen := map[string]bool{}
-	ents, _ := os.ReadDir("/proc")
+	ents, _ := os.ReadDir(procRoot)
 	for _, e := range ents {
 		pid := e.Name()
-		if pid[0] < '0' || pid[0] > '9' {
+		if pid[0] < '0' || pid[0] > '9' || !holdsPlayback(pid) {
 			continue
 		}
-		fds, err := os.ReadDir("/proc/" + pid + "/fd")
-		if err != nil {
-			continue
+		name := readTrim(procRoot + "/" + pid + "/comm")
+		if l, ok := labels[name]; ok {
+			name = l
 		}
-		for _, fd := range fds {
-			t, err := os.Readlink("/proc/" + pid + "/fd/" + fd.Name())
-			if err != nil || !strings.HasPrefix(t, "/dev/snd/pcmC") || !strings.HasSuffix(t, "p") {
-				continue
-			}
-			comm, _ := os.ReadFile("/proc/" + pid + "/comm")
-			name := strings.TrimSpace(string(comm))
-			if l, ok := labels[name]; ok {
-				name = l
-			}
-			if !seen[name] && name != "aplay" {
-				seen[name] = true
-				found = append(found, name)
-			}
-			break
+		if !seen[name] && name != "aplay" {
+			seen[name] = true
+			found = append(found, name)
 		}
 	}
 	return found

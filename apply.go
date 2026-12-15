@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/godbus/dbus/v5"
 )
 
 const (
@@ -79,7 +81,8 @@ func apply(c Config) (ApplyResult, error) {
 	setGroup(airplayUnits, c.AirPlay, asound || sp)
 	setGroup(upnpUnits, c.UPnP, asound || up)
 	if c.UPnP && mpd {
-		systemctl("--no-block", "try-restart", "mpd.service") // socket-activated: only if running
+		conn, _ := systemBus()
+		unitJob(conn, "TryRestartUnit", "mpd.service") // socket-activated: only if running
 	}
 	setBTRfkill(c.Bluetooth)
 	setGroup(btUnits, c.Bluetooth, asound || bt)
@@ -295,24 +298,42 @@ func updateConfigTxt(c Config) (bool, error) {
 }
 
 func setGroup(units []string, enabled, restart bool) {
-	conn, _ := systemBus()
 	if !enabled {
 		systemctl(append([]string{"disable", "--now", "--no-block"}, units...)...)
 		return
 	}
+	conn, _ := systemBus()
 	var toEnable []string
 	for _, u := range units {
-		if _, file := unitState(conn, u); file != "enabled" && file != "static" && file != "generated" {
+		if file := unitFileState(conn, u); file != "enabled" && file != "static" && file != "generated" {
 			toEnable = append(toEnable, u)
 		}
 	}
 	if len(toEnable) > 0 {
-		systemctl(append([]string{"enable"}, toEnable...)...)
+		systemctl(append([]string{"enable"}, toEnable...)...) // symlinks + daemon-reload
 	}
 	if restart {
-		systemctl("--no-block", "restart", units[0])
+		unitJob(conn, "RestartUnit", units[0])
 	}
-	systemctl(append([]string{"--no-block", "start"}, units...)...)
+	for _, u := range units {
+		unitJob(conn, "StartUnit", u)
+	}
+}
+
+// jobVerbs maps the systemd Manager methods to their systemctl verbs.
+var jobVerbs = map[string]string{"StartUnit": "start", "RestartUnit": "restart", "TryRestartUnit": "try-restart"}
+
+// unitJob queues a start/restart job over D-Bus (systemctl --no-block without the fork:
+// the call returns once the job is queued). If the bus fails, it runs systemctl instead.
+func unitJob(conn *dbus.Conn, method, unit string) {
+	if conn != nil {
+		err := systemdManager(conn).Call("org.freedesktop.systemd1.Manager."+method, 0, unit, "replace").Err
+		if err == nil {
+			return
+		}
+		log.Printf("%s %s: %v", method, unit, err)
+	}
+	systemctl("--no-block", jobVerbs[method], unit)
 }
 
 func systemctl(args ...string) {

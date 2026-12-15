@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 )
@@ -46,33 +47,50 @@ type Service struct {
 	Active string `json:"active"`
 }
 
+// The receivers' services shown in the UI.
+var uiServices = []Service{
+	{ID: "airplay", Label: "AirPlay", Unit: "shairport-sync.service"},
+	{ID: "upnp", Label: "UPnP / DLNA", Unit: "upmpdcli.service"},
+	{ID: "bluetooth", Label: "Bluetooth", Unit: "bluetooth.service"},
+}
+
 func status() Status {
 	c, err := loadConfig()
 	conn, _ := systemBus()
-	s := Status{Config: c, Overlays: overlays, Playing: playingSources(), Cards: soundCards()}
+	s := Status{Config: c, Overlays: overlays, Bluetooth: BTStatus{Devices: []BTDevice{}}}
 	if err != nil {
 		s.Error = err.Error()
 	}
-	if s.Playing == nil {
-		s.Playing = []string{}
+	// The slow parts wait on other processes (amixer, systemd, bluetoothd), so they
+	// overlap even on one core. Each writes only its own field.
+	var wg sync.WaitGroup
+	run := func(f func()) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			f()
+		}()
 	}
-	for _, sv := range []Service{
-		{ID: "airplay", Label: "AirPlay", Unit: "shairport-sync.service"},
-		{ID: "upnp", Label: "UPnP / DLNA", Unit: "upmpdcli.service"},
-		{ID: "bluetooth", Label: "Bluetooth", Unit: "bluetooth.service"},
-	} {
-		sv.Active, _ = unitState(conn, sv.Unit)
-		s.Services = append(s.Services, sv)
-	}
-	s.Volume = getVolume(c)
+	run(func() { s.Playing = playingSources() })
+	run(func() { s.Cards = soundCards() })
+	run(func() { s.Volume = getVolume(c) })
+	run(func() { s.Boot = bootTimes(conn) })
+	run(func() {
+		units := make([]string, len(uiServices))
+		for i, sv := range uiServices {
+			units[i] = sv.Unit
+		}
+		for i, a := range unitActiveStates(conn, units) {
+			sv := uiServices[i]
+			sv.Active = a
+			s.Services = append(s.Services, sv)
+		}
+	})
 	if c.Bluetooth {
-		s.Bluetooth = btStatus(conn)
-	} else {
-		s.Bluetooth = BTStatus{Devices: []BTDevice{}}
+		run(func() { s.Bluetooth = btc.get(func() BTStatus { return btStatus(conn) }) })
 	}
 	_, ferr := os.Stat(rebootFlag)
 	s.RebootRequired = ferr == nil
-	s.Boot = bootTimes(conn)
 	if up := strings.Fields(readTrim("/proc/uptime")); len(up) > 0 {
 		f, _ := strconv.ParseFloat(up[0], 64)
 		s.UptimeSec = int64(f)
@@ -81,6 +99,7 @@ func status() Status {
 		s.TempC = float64(t) / 1000
 	}
 	s.Hostname, _ = os.Hostname()
+	wg.Wait()
 	return s
 }
 
@@ -103,6 +122,15 @@ func serve() error {
 	var last atomic.Int64
 	last.Store(time.Now().Unix())
 
+	// Caches that only the long-running server uses, then warm them up while the browser
+	// is still loading the page.
+	conn, _ := systemBus()
+	btc.watch(conn)
+	volCache.mu.Lock()
+	volCache.on = true
+	volCache.mu.Unlock()
+	go status()
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -121,7 +149,9 @@ func serve() error {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		if _, err := apply(c); err != nil {
+		_, err := apply(c)
+		btc.invalidate() // apply may have restarted bluetoothd or renamed the adapter
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
@@ -133,11 +163,12 @@ func serve() error {
 			return
 		}
 		c, _ := loadConfig()
-		if err := setVolume(c, req.Volume); err != nil {
+		v, err := setVolume(c, req.Volume)
+		if err != nil {
 			http.Error(w, "volume control unavailable", http.StatusConflict)
 			return
 		}
-		writeJSON(w, map[string]int{"volume": getVolume(c)})
+		writeJSON(w, map[string]int{"volume": v})
 	})
 	mux.HandleFunc("POST /api/bt/visible", func(w http.ResponseWriter, r *http.Request) {
 		var req struct{ On bool }
@@ -147,6 +178,7 @@ func serve() error {
 		conn, err := systemBus()
 		if err == nil {
 			err = setVisible(conn, req.On)
+			btc.invalidate()
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
@@ -162,6 +194,7 @@ func serve() error {
 		conn, err := systemBus()
 		if err == nil {
 			err = btForget(conn, req.Path)
+			btc.invalidate()
 		}
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
