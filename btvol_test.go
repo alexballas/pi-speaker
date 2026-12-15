@@ -92,6 +92,7 @@ type fakeCard struct {
 	hist    []int64       // volume after each of our writes
 	gate    chan struct{} // the first write waits for it
 	onEvent func()        // a value event
+	onRead  func()        // runs once, at the start of the next read
 }
 
 func newFakeCard(raw int64) *fakeCard {
@@ -99,6 +100,11 @@ func newFakeCard(raw int64) *fakeCard {
 }
 
 func (f *fakeCard) read() (*mixerElem, mixerValue, error) {
+	if f.onRead != nil {
+		h := f.onRead
+		f.onRead = nil
+		h()
+	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.e, mixerValue{vol: slices.Clone(f.v.vol), sw: slices.Clone(f.v.sw)}, nil
@@ -398,7 +404,8 @@ func TestBTVolCoalescing(t *testing.T) {
 		s.pcmProps(testPCM, pcmAdded(true, 0x0606, 2), true)
 		settle(t, s)
 		card.gate = make(chan struct{})
-		go s.writer()
+		writerDone := make(chan struct{})
+		go func() { s.writer(); close(writerDone) }()
 		go s.pusher()
 
 		vals := make([]int, 100)
@@ -448,6 +455,7 @@ func TestBTVolCoalescing(t *testing.T) {
 			t.Errorf("%s: %d Sets back to BlueALSA during the burst", order, bus.count()-1)
 		}
 		close(s.writeKick)
+		<-writerDone // the writer kicks the pusher
 		close(s.pushKick)
 	}
 }
@@ -495,19 +503,98 @@ func TestBTVolCrossing(t *testing.T) {
 	}
 }
 
-// crossBus delivers one sender step between the first card Set and its echo.
+// crossBus delivers one sender step between the first card Set and its echo; then the
+// writer runs, unless noWrite.
 type crossBus struct {
-	s    *btVolSyncer
-	step btVol
-	sets []uint16
+	s       *btVolSyncer
+	step    btVol
+	sets    []uint16
+	noWrite bool
 }
 
 func (b *crossBus) setVolume(ctx context.Context, pcm dbus.ObjectPath, packed uint16) error {
 	b.sets = append(b.sets, packed)
 	if len(b.sets) == 2 {
 		b.s.pcmProps(pcm, volSignal(b.step.v, b.step.muted), false)
-		b.s.writeOnce()
+		if !b.noWrite {
+			b.s.writeOnce()
+		}
 	}
 	b.s.pcmProps(pcm, map[string]dbus.Variant{"Volume": dbus.MakeVariant(packed)}, false)
 	return nil
+}
+
+// The pusher may run before the writer (on the Pi's single core the goroutine readied last
+// often runs first). A push or resync must then wait for the pending Bluetooth volume,
+// and the card and the sender must end up agreeing, on the newer of the two changes.
+func TestBTVolPusherFirst(t *testing.T) {
+	// (a) As TestBTVolCrossing, but the writer has not run when the echo comes back.
+	t.Run("crossing", func(t *testing.T) {
+		s, card, _ := newTestSync(10)
+		cross := &crossBus{s: s, step: btVol{100, false}, noWrite: true}
+		s.bus = cross
+		s.pcmProps(testPCM, pcmAdded(true, 0x0b0b, 2), true)
+		settle(t, s)
+		card.external(30, true) // web UI; the sender steps to 100 before our Set's echo
+		s.pushOnce()
+		settleUnordered(t, s)
+		if card.raw() != rawFor(100) {
+			t.Fatalf("card raw %d, want the sender's %d", card.raw(), rawFor(100))
+		}
+		if got := unpackBTVol(cross.sets[len(cross.sets)-1], 2); got != (btVol{100, false}) {
+			t.Errorf("BlueALSA left at %v, card at 100: sets %#04x", got, cross.sets)
+		}
+	})
+	// (b) The sender steps, then the web UI changes the card before the writer runs:
+	// the web UI's newer value stays on the card and goes to the sender.
+	t.Run("external after step", func(t *testing.T) {
+		s, card, bus := newTestSync(10)
+		s.pcmProps(testPCM, pcmAdded(true, 0x0b0b, 2), true)
+		settle(t, s)
+		s.pcmProps(testPCM, volSignal(100, false), false)
+		card.external(30, true)
+		s.pushOnce()
+		settleUnordered(t, s)
+		if card.raw() != 30 {
+			t.Errorf("an older sender step overwrote the web UI: raw %d", card.raw())
+		}
+		if last := bus.sets[len(bus.sets)-1]; last != packBTVol(btVol{45, false}) {
+			t.Errorf("sender not given the card's 45: sets %#04x", bus.sets)
+		}
+	})
+	// (c) The sender steps while the pusher is reading the card for a change made just
+	// before: the pusher backs off, the sender's newer value is written, nothing is sent.
+	t.Run("step during push", func(t *testing.T) {
+		s, card, bus := newTestSync(10)
+		s.pcmProps(testPCM, pcmAdded(true, 0x0b0b, 2), true)
+		settle(t, s)
+		sets := bus.count()
+		card.external(30, true)
+		card.onRead = func() { s.pcmProps(testPCM, volSignal(100, false), false) }
+		s.pushOnce()
+		settleUnordered(t, s)
+		if card.raw() != rawFor(100) {
+			t.Errorf("card raw %d, want the sender's newer %d", card.raw(), rawFor(100))
+		}
+		if bus.count() != sets {
+			t.Errorf("a card value older than the sender's step was sent: %#04x", bus.sets[sets:])
+		}
+	})
+}
+
+// settleUnordered is settle with the pusher first in each round.
+func settleUnordered(t *testing.T, s *btVolSyncer) {
+	t.Helper()
+	for i := 0; ; i++ {
+		p, w := s.pushOnce(), s.writeOnce()
+		if !w && !p {
+			if s.pushOnce() { // what the writer's kick would run
+				continue
+			}
+			return
+		}
+		if i > 100 {
+			t.Fatal("volume sync does not settle (loop)")
+		}
+	}
 }

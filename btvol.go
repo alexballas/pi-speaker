@@ -56,7 +56,7 @@ const (
 	btVolSyncOff   = "/etc/speaker/bt-volume-aplay" // exists: same as btVolSync = false
 	btVolMax       = 127                            // A2DP absolute volume
 	btVolSetWait   = 2 * time.Second                // D-Bus Set timeout
-	btVolEchoTTL   = 10 * time.Second               // an echo later than this is not ours
+	btVolEchoTTL   = 30 * time.Second               // an echo later than this is not ours (> GDBus's 25 s BlueZ call)
 	ifacePCM       = "org.bluealsa.PCM1"
 	ifaceProps     = "org.freedesktop.DBus.Properties"
 	sigPropsChange = ifaceProps + ".PropertiesChanged"
@@ -75,8 +75,10 @@ func btVolSyncEnabled() bool {
 //
 //	long db = 10 * log2(1.0 * volume / vmax) * 100; db += max_dB;
 //
-// For v = 0, log2 is -inf, which the Pi's float-to-long conversion saturates to LONG_MIN:
-// the lowest step (or mute), whatever max_dB is.
+// For v = 0, log2 is -inf, which the Pi's float-to-long conversion saturates to LONG_MIN;
+// with max_dB >= 0 (both controls here) that is the lowest step (or mute). For a control
+// whose max_dB is below 0, C's LONG_MIN + max_dB overflows (undefined; it would likely wrap
+// to full volume): here v = 0 deliberately stays the lowest step instead.
 func btLevelDB(v int, maxDB int64) int64 {
 	if v <= 0 {
 		return math.MinInt32
@@ -200,6 +202,9 @@ type btVolSyncer struct {
 	refresh   bool   // BlueALSA (re)started: list its PCMs
 	lastMuted bool
 	echoID    uint64
+	// Which came last, a Bluetooth volume or a card change: seq counts both, wantSeq and
+	// cardSeq are the values at the newest of each.
+	seq, wantSeq, cardSeq uint64
 
 	cardMu    sync.Mutex // serialises card access; guards known*
 	known     mixerValue // what the card holds as far as we know (written or read)
@@ -276,6 +281,8 @@ func (s *btVolSyncer) pcmProps(path dbus.ObjectPath, props map[string]dbus.Varia
 		return // as bluealsa-aplay: the card follows a sender only while it plays
 	}
 	s.want = &b
+	s.seq++
+	s.wantSeq = s.seq
 	kick(s.writeKick)
 }
 
@@ -313,25 +320,27 @@ func (s *btVolSyncer) bluealsaOwner(up bool) {
 func (s *btVolSyncer) cardChanged() {
 	s.mu.Lock()
 	s.cardDirty = true
+	s.seq++
+	s.cardSeq = s.seq
 	s.mu.Unlock()
 	kick(s.pushKick)
 }
 
-// writer applies the newest Bluetooth volume to the card.
+// writer applies the newest Bluetooth volume to the card. The pusher holds back while a
+// Bluetooth volume is pending (it would read and send a card value about to be replaced),
+// so once the card is written, the pusher is kicked for whatever it held back.
 func (s *btVolSyncer) writer() {
 	for range s.writeKick {
 		for s.writeOnce() {
 		}
+		kick(s.pushKick)
 	}
 }
 
 func (s *btVolSyncer) writeOnce() bool {
 	s.mu.Lock()
-	w := s.want
+	w, seq := s.want, s.wantSeq
 	s.want = nil
-	if w != nil {
-		s.lastMuted = w.muted
-	}
 	s.mu.Unlock()
 	if w == nil {
 		return false
@@ -340,6 +349,18 @@ func (s *btVolSyncer) writeOnce() bool {
 	defer s.cardMu.Unlock()
 	e, cur, err := s.card.read()
 	if err == nil {
+		s.mu.Lock()
+		// Someone else (web UI, AirPlay, DLNA) changed the card after this Bluetooth
+		// volume arrived: the newer change wins. The pusher (kicked when we are done)
+		// sends it to the sender, whose PCM now holds w.
+		drop := s.haveKnown && !cur.equal(s.known) && s.cardSeq > seq
+		if !drop {
+			s.lastMuted = w.muted
+		}
+		s.mu.Unlock()
+		if drop {
+			return true
+		}
 		want := cardTarget(e, cur, *w)
 		if !want.equal(cur) {
 			err = s.card.write(e, cur, want)
@@ -373,13 +394,8 @@ type btPush struct {
 
 func (s *btVolSyncer) pushOnce() bool {
 	s.mu.Lock()
-	dirty, refresh, resync := s.cardDirty, s.refresh, s.resync
-	s.cardDirty, s.refresh, s.resync = false, false, false
-	starting := false
-	for _, st := range s.pcms {
-		starting = starting || st.start && st.running
-	}
-	lastMuted := s.lastMuted
+	refresh := s.refresh
+	s.refresh = false
 	s.mu.Unlock()
 	if refresh && s.lister != nil {
 		for p, props := range s.lister() {
@@ -390,53 +406,67 @@ func (s *btVolSyncer) pushOnce() bool {
 				s.pcmProps(p, props, true)
 			}
 		}
-		s.mu.Lock()
-		for _, st := range s.pcms {
-			starting = starting || st.start && st.running
-		}
-		s.mu.Unlock()
 	}
+
+	s.mu.Lock()
+	if s.want != nil {
+		// A Bluetooth volume is on its way to the card: reading the card now would send
+		// (or, for a resync, settle on) a value the writer is about to replace. The
+		// writer kicks us once it is written.
+		s.mu.Unlock()
+		return false
+	}
+	dirty, resync := s.cardDirty, s.resync
+	s.cardDirty, s.resync = false, false
+	starting := false
+	for _, st := range s.pcms {
+		starting = starting || st.start && st.running
+	}
+	s.mu.Unlock()
 	if !dirty && !starting && !resync {
 		return refresh
 	}
 
+	// Lock order: cardMu, then mu.
 	s.cardMu.Lock()
 	e, cur, err := s.card.read()
-	changed := false
-	var sent *btVol
-	if err == nil {
-		changed = !s.haveKnown || !cur.equal(s.known)
-		if changed {
-			s.knownBT = nil
-		}
-		s.known, s.haveKnown, sent = cur, true, s.knownBT
+	s.mu.Lock()
+	if s.want != nil {
+		// A Bluetooth volume arrived while we read the card: it goes first, as above.
+		s.cardDirty = s.cardDirty || dirty
+		s.resync = s.resync || resync
+		s.mu.Unlock()
+		s.cardMu.Unlock()
+		return false
 	}
-	s.cardMu.Unlock()
+	var b btVol
+	if err == nil {
+		b, err = cardVol(e, cur, s.lastMuted)
+	}
 	if err != nil {
-		if !errors.Is(err, errBTVolOff) {
-			s.errs.log("bt volume: card", err)
-		}
-		s.mu.Lock()
 		for _, st := range s.pcms {
 			st.start = false // retried at the next change
 		}
 		s.mu.Unlock()
+		s.cardMu.Unlock()
+		if !errors.Is(err, errBTVolOff) {
+			s.errs.log("bt volume: card", err)
+		}
 		return true
 	}
-	b, err := cardVol(e, cur, lastMuted)
-	if err != nil {
-		s.errs.log("bt volume: card", err)
-		return true
+	changed := !s.haveKnown || !cur.equal(s.known)
+	if changed {
+		s.knownBT = nil
 	}
-	if sent != nil {
+	s.known, s.haveKnown = cur, true
+	if s.knownBT != nil {
 		// The card still holds what a sender set: give back that value rather than the
 		// card step's (5 and 6 are both -45 dB here; 100 reads back as 103).
-		b = *sent
+		b = *s.knownBT
 	}
 
 	var todo []btPush
 	now := time.Now()
-	s.mu.Lock()
 	for p, st := range s.pcms {
 		if !st.running {
 			continue
@@ -453,6 +483,7 @@ func (s *btVolSyncer) pushOnce() bool {
 		st.start = false
 	}
 	s.mu.Unlock()
+	s.cardMu.Unlock()
 
 	for _, t := range todo {
 		ctx, cancel := context.WithTimeout(context.Background(), btVolSetWait)
@@ -597,6 +628,8 @@ type alsaCard struct {
 	volID   atomic.Uint32 // for the event reader
 	swID    atomic.Uint32
 	lastErr string
+	// reopening: the event reader failed (card unplugged?) and reopen is retrying.
+	reopening atomic.Bool
 }
 
 // btVolConfig parses bluealsa-aplay.env: the agent syncs when it says BT_VOLUME=none and
@@ -725,12 +758,16 @@ func (c *alsaCard) events(f *os.File) {
 		n, err := f.Read(buf)
 		if err != nil {
 			c.mu.Lock()
-			if c.ev == f {
+			ours := c.ev == f
+			if ours {
 				c.closeLocked()
 			}
 			c.mu.Unlock()
 			if !errors.Is(err, os.ErrClosed) {
 				log.Printf("bt volume: card events: %v", err)
+				if ours && c.reopening.CompareAndSwap(false, true) {
+					go c.reopen()
+				}
 			}
 			return
 		}
@@ -747,6 +784,34 @@ func (c *alsaCard) events(f *os.File) {
 		}
 		if hit && c.changed != nil {
 			c.changed()
+		}
+	}
+}
+
+// reopen brings the card's events back after the reader failed (a USB card unplugged and
+// back): otherwise changes made elsewhere would reach the sender only after its next
+// volume step. bluealsa-aplay reopened its mixer with its PCM. It retries with backoff
+// until the card opens or syncing is off, then reports a change so the pusher compares.
+func (c *alsaCard) reopen() {
+	defer c.reopening.Store(false)
+	for wait := 2 * time.Second; ; wait = min(2*wait, 30*time.Second) {
+		time.Sleep(wait)
+		c.mu.Lock()
+		if c.fd >= 0 {
+			c.mu.Unlock()
+			return // reopened by a read meanwhile
+		}
+		_, err := c.openLocked()
+		open := c.fd >= 0
+		c.mu.Unlock()
+		if open {
+			if c.changed != nil {
+				c.changed()
+			}
+			return
+		}
+		if errors.Is(err, errBTVolOff) {
+			return
 		}
 	}
 }
