@@ -15,7 +15,7 @@ apt-get update -q
 # MPD itself is our own minimal build (deploy/mpd, see build-mpd.sh); these are its libraries.
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
 	upmpdcli bluez bluez-alsa-utils alsa-utils \
-	libfmt10 libcurl3t64-gnutls libasound2t64 libsystemd0 libavformat61 libavcodec61 libavutil59
+	libfmt10 libcurl3t64-gnutls libasound2t64 libsystemd0 zlib1g
 
 # Purge packages plus only the dependencies that this purge orphans (never pre-existing
 # orphans: they are not ours to remove).
