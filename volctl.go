@@ -2,7 +2,6 @@ package main
 
 import (
 	"errors"
-	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -75,9 +74,6 @@ func (c *ctlCache) closeLocked() {
 	c.fd, c.valid = -1, false
 }
 
-// ctlEventSize is sizeof(struct snd_ctl_event): int type + a 60-byte union.
-const ctlEventSize = 64
-
 // drainEvents reads all pending events without blocking and returns how many there were.
 func drainEvents(fd int) (int, error) {
 	var buf [ctlEventSize * 16]byte
@@ -102,15 +98,10 @@ func drainEvents(fd int) (int, error) {
 // SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS = _IOWR('U', 0x16, int)
 const sndrvCtlIoctlSubscribeEvents = 3<<30 | 4<<16 | 'U'<<8 | 0x16
 
-// openCtl opens /dev/snd/controlC<N> for the card id (via the /proc/asound/<id> link)
-// and subscribes to its events.
+// openCtl opens /dev/snd/controlC<N> for the card id (via the /proc/asound/<id> link),
+// non-blocking, and subscribes to its events.
 func openCtl(card string) (int, error) {
-	link, err := os.Readlink(procRoot + "/asound/" + card)
-	if err != nil || !strings.HasPrefix(link, "card") {
-		return -1, errors.New("unknown card")
-	}
-	fd, err := syscall.Open("/dev/snd/controlC"+strings.TrimPrefix(link, "card"),
-		syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	fd, err := openCtlDev(card, syscall.O_RDONLY|syscall.O_NONBLOCK)
 	if err != nil {
 		return -1, err
 	}
