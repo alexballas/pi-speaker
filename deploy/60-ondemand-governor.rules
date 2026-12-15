@@ -1,0 +1,7 @@
+# Installed by boot-tune.sh: run the Zero W's one core at full speed. Under the speaker's
+# steady real-time load (~25-30% busy while Bluetooth plays) "ondemand" switched between
+# 700 and 1000 MHz up to ~1700 times a minute, each switch a blocking firmware call, and
+# every audio wake-up ran slower; "performance" measured 10-25% less CPU for the Bluetooth
+# path at the same temperature (~43 C, no throttling). Overrides Raspberry Pi OS's rule of
+# the same name in /usr/lib/udev/rules.d.
+KERNEL=="cpu*", SUBSYSTEM=="cpu", ATTR{cpufreq/scaling_governor}="performance"

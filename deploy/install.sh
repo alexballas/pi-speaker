@@ -103,7 +103,7 @@ rm -f /etc/modules-load.d/speaker-bluetooth.conf
 # starts the new one on the next request.
 systemctl stop speakerd.service 2>/dev/null || true
 # Pick up new binaries and drop-ins (interrupts Bluetooth playback for a moment).
-systemctl try-restart speaker-bt-agent.service bluealsa.service bluealsa-aplay.service
+systemctl try-restart speaker-bt-agent.service bluealsa.service bluealsa-aplay.service mpd.service
 systemctl enable --now speakerd.socket
 /usr/local/bin/speakerd apply
 echo "Done. Web UI: http://$(hostname).local/"

@@ -9,8 +9,10 @@ After=bluetooth.service
 
 [Service]
 ExecStart=/usr/local/bin/speakerd bt-agent
-# Ask senders that chose 48 kHz to switch to 44.1 kHz (no resampling); 0 turns it off.
-Environment=SPEAKER_BT_PREFER_44K=1
+# 1: ask senders that chose 48 kHz to switch to 44.1 kHz (no resampling on the Pi, ~8 points
+# less CPU while streaming). Off by default: from a PipeWire laptop it measured ~20 ms more
+# end-to-end latency (the laptop resamples instead), and BlueALSA often refuses the request.
+Environment=SPEAKER_BT_PREFER_44K=0
 # The agent also keeps the Bluetooth volume and the card's volume control in step (see
 # btvol.go). To hand that back to bluealsa-aplay: touch /etc/speaker/bt-volume-aplay,
 # then run speakerd apply.

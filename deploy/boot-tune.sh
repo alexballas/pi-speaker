@@ -11,6 +11,12 @@
 #   last link of multi-user.target and competed with Wi-Fi bring-up for the single core.
 # - Keeps the journal in RAM only, capped at 8 MB (speaker-journal.conf): no log writes to
 #   the SD card, so less wear and less at risk when the power is pulled. Applied right away.
+# - Runs the CPU at full speed ("performance" governor instead of "ondemand", see
+#   60-ondemand-governor.rules). Applied right away.
+# - Keeps wlan0's address through a brief loss of the Wi-Fi link (IgnoreCarrierLoss=10s, a
+#   drop-in for whichever .network file matches wlan0): a 3 s reassociation otherwise drops
+#   the DHCP lease and every mDNS record, and needs ~4 s more to get them back. Applied
+#   right away.
 set -eu
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
@@ -24,6 +30,10 @@ if [ "${1:-}" = "--undo" ]; then
 	rm -f /etc/modprobe.d/speaker-no-camera.conf
 	rm -f /etc/systemd/journald.conf.d/99-speaker-volatile.conf
 	systemctl restart systemd-journald
+	rm -f /etc/udev/rules.d/60-ondemand-governor.rules
+	echo ondemand > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || true
+	rm -f /etc/systemd/network/*.network.d/99-speaker-carrier.conf
+	networkctl reload 2>/dev/null || true
 	systemctl enable ssh.service && systemctl disable ssh.socket
 	echo "Reverted. Reboot to apply."
 	exit 0
@@ -35,6 +45,14 @@ install -m 0644 speaker-no-camera.conf /etc/modprobe.d/
 install -d /etc/systemd/journald.conf.d
 install -m 0644 speaker-journal.conf /etc/systemd/journald.conf.d/99-speaker-volatile.conf
 systemctl restart systemd-journald
+install -m 0644 60-ondemand-governor.rules /etc/udev/rules.d/
+echo performance > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || true
+for n in /etc/systemd/network/*.network; do
+	grep -qx "Name=wlan0" "$n" 2>/dev/null || continue
+	install -d "$n.d"
+	printf '[Network]\nIgnoreCarrierLoss=10s\n' > "$n.d/99-speaker-carrier.conf"
+done
+networkctl reload 2>/dev/null || true
 # Without --now: the running sshd (and this session) are left alone until the reboot.
 systemctl enable ssh.socket && systemctl disable ssh.service
 echo "Done. Reboot to apply."
