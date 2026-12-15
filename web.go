@@ -122,20 +122,25 @@ func serve() error {
 	var last atomic.Int64
 	last.Store(time.Now().Unix())
 
-	// Caches that only the long-running server uses, then warm them up while the browser
-	// is still loading the page.
+	// Caches that only the long-running server uses.
 	conn, _ := systemBus()
 	btc.watch(conn)
 	volCache.mu.Lock()
 	volCache.on = true
 	volCache.mu.Unlock()
-	go status()
+	// Warm them up while the browser parses the page, but only once the page is sent: on one
+	// core, warming up at start delays the page itself.
+	var warm sync.Once
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Cache-Control", "no-cache")
 		w.Write(indexHTML)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		warm.Do(func() { go status() })
 	})
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, status())
