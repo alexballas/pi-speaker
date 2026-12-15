@@ -5,6 +5,7 @@
 # clean sources: checkout -f, then apply the patches again.
 set -eux
 P=$(cd "$(dirname "$0")" && pwd)/patches
+[ -f "$P/nqptp-select-timeout.patch" ] || { echo "pi-build.sh: copy patches/ next to this script" >&2; exit 1; }
 NQPTP_COMMIT=ab8fb67483411640fd7f1e193889482f2421c37c          # 1.2.9, smi11
 SHAIRPORT_COMMIT=c8ab4bd51e5f0a512b4aaae99593d849b76a3810      # 5.8.2, smi11
 sudo apt-get update
