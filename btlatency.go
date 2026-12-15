@@ -1,11 +1,15 @@
 package main
 
 import (
+	"context"
 	"log"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -28,30 +32,68 @@ import (
 // Packets arrive in clumps (gaps up to ~60 ms); a 10 ms floor left too little margin and
 // gave ~1 underrun a minute, so 20 ms, judged over 10 s so that the occasional longer
 // radio stall still finds the margin there.
+//
+// Fresh mode: when a stream starts or resumes after a pause, its backlog can be up to
+// 186 ms, and at the steady pace (wait 10 s, then 200 frames/s) it took 20-40 s to drain.
+// So the first window then lasts only 2 s and, being short, keeps ~40 ms more than usual;
+// and while more than 2000 frames (45 ms) are pending, cuts are 20 frames (~0.45 ms).
+// The normal 10 s windows follow. btFresh = false restores the plain loop.
+//
+// The loop runs in deploy/btreg.c when installed (the same logic, line for line): on the
+// Zero W every clock read is a system call, and Go's runtime makes ~20 of them per tick.
 const (
 	btPipeBytes   = 32768 // capacity: 186 ms at 44.1 kHz S16 stereo
-	btFloorFrames = 960   // floor to keep (~20 ms)
+	btFloorFrames = 960   // floor to keep when the rate is unknown (~20 ms)
 	btTick        = 50 * time.Millisecond
-	btWindow      = 200 // ticks per floor measurement (10 s)
-	btStepFrames  = 10  // most frames discarded per tick (200 frames/s)
+	btWindow      = 200  // ticks per floor measurement (10 s)
+	btStepFrames  = 10   // most frames discarded per tick (200 frames/s)
+	btFresh       = true // fresh mode (also BTREG_FRESH in btreg.c)
+	btFreshWindow = 40   // first window after attach or a pause (2 s)
+	btFreshMargin = 1800 // ...which keeps this much more (~40 ms)
+	btIdleTicks   = 10   // empty for this long (500 ms): the sender paused
+	btFastPending = 2000 // above this backlog, cut...
+	btFastStep    = 20   // ...this many frames per tick
+	btHelper      = "/usr/local/lib/speaker/btreg"
 	fSetPipeSz    = 1031
 	fGetPipeSz    = 1032
 	fionread      = 0x541B
 )
 
-var btActive sync.Map // pipe id ("pipe:[ino]") -> struct{}
+// BlueALSA announces PCMs through the standard object manager.
+const (
+	ifaceObjMgr = "org.freedesktop.DBus.ObjectManager"
+	sigPCMAdded = ifaceObjMgr + ".InterfacesAdded"
+	sigPCMGone  = ifaceObjMgr + ".InterfacesRemoved"
+)
 
-// watchBTLatency looks for new streams whenever BlueALSA signals a change (stream opened,
-// started or stopped), and every 30 s as a fallback.
+var (
+	btActive    sync.Map    // pipe id ("pipe:[ino]") -> struct{}
+	btHelperBad atomic.Bool // the helper failed right away: use the Go loop
+)
+
+// watchBTLatency looks for new streams whenever BlueALSA adds or removes a PCM, and every
+// 30 s as a fallback. Only those two signals: bluealsa-aplay opens a stream's pipe when its
+// PCM appears, and BlueALSA's other signals (volume, running) would only cost /proc scans.
 func watchBTLatency(conn *dbus.Conn) {
-	if err := conn.AddMatchSignal(dbus.WithMatchSender("org.bluealsa")); err != nil {
+	if err := conn.AddMatchSignal(dbus.WithMatchSender("org.bluealsa"),
+		dbus.WithMatchInterface(ifaceObjMgr)); err != nil {
 		log.Printf("bt latency: %v", err)
 	}
 	sigs := make(chan *dbus.Signal, 16)
 	conn.Signal(sigs)
 	kick := make(chan struct{}, 1)
 	go func() {
-		for range sigs {
+		for s := range sigs {
+			if s.Name != sigPCMAdded && s.Name != sigPCMGone {
+				continue
+			}
+			if s.Name == sigPCMAdded && len(s.Body) == 2 {
+				p, _ := s.Body[0].(dbus.ObjectPath)
+				ifs, _ := s.Body[1].(map[string]map[string]dbus.Variant)
+				if props, ok := ifs["org.bluealsa.PCM1"]; ok && btPrefer44k {
+					prefer44k(conn, p, props)
+				}
+			}
 			select {
 			case kick <- struct{}{}:
 			default:
@@ -60,20 +102,20 @@ func watchBTLatency(conn *dbus.Conn) {
 	}()
 	tick := time.NewTicker(30 * time.Second)
 	for {
-		findBTPipes()
+		findBTPipes(conn)
 		select {
 		case <-tick.C:
 		case <-kick:
 			// bluealsa-aplay opens the stream's pipe shortly after the signal.
 			for _, d := range []time.Duration{300, 700, 1000, 2000} {
 				time.Sleep(d * time.Millisecond)
-				findBTPipes()
+				findBTPipes(conn)
 			}
 		}
 	}
 }
 
-func findBTPipes() {
+func findBTPipes(conn *dbus.Conn) {
 	procs, _ := filepath.Glob("/proc/[0-9]*/comm")
 	for _, c := range procs {
 		if b, _ := os.ReadFile(c); strings.TrimSpace(string(b)) != "bluealsa-aplay" {
@@ -83,11 +125,83 @@ func findBTPipes() {
 		for _, f := range fds {
 			if id, _ := os.Readlink(f); strings.HasPrefix(id, "pipe:") {
 				if _, busy := btActive.LoadOrStore(id, struct{}{}); !busy {
-					go regulate(f, id)
+					startRegulator(f, id, btSinkRate(conn))
 				}
 			}
 		}
 	}
+}
+
+// startRegulator runs the C helper for one stream if it is installed, else regulate().
+// The helper logs to our stderr (the journal) and exits when the stream ends; KillMode=
+// control-group stops it with the agent.
+func startRegulator(path, id string, rate int) {
+	if _, err := os.Stat(btHelper); err == nil && !btHelperBad.Load() {
+		cmd := exec.Command(btHelper, path, id, strconv.Itoa(rate))
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err == nil {
+			go func() {
+				start := time.Now()
+				if err := cmd.Wait(); err != nil {
+					log.Printf("bt latency: %s: %v", btHelper, err)
+					if time.Since(start) < time.Second {
+						btHelperBad.Store(true) // broken build: the next scan uses Go
+					}
+				}
+				btActive.Delete(id)
+			}()
+			return
+		}
+		log.Printf("bt latency: %s: %v", btHelper, err)
+	}
+	go regulate(path, id, rate, btFresh)
+}
+
+// btSinkRate is the sample rate of the A2DP streams being received, 0 if unknown or if
+// two senders differ (the pipe cannot be matched to its PCM).
+func btSinkRate(conn *dbus.Conn) int {
+	rate := 0
+	for _, p := range btPCMs(conn) {
+		r, _ := p["Sampling"].Value().(uint32)
+		if rate != 0 && int(r) != rate {
+			return 0
+		}
+		rate = int(r)
+	}
+	return rate
+}
+
+// btPCMs lists BlueALSA's A2DP sink PCMs (path -> org.bluealsa.PCM1 properties).
+func btPCMs(conn *dbus.Conn) map[dbus.ObjectPath]map[string]dbus.Variant {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var objs map[dbus.ObjectPath]map[string]map[string]dbus.Variant
+	if conn == nil || conn.Object("org.bluealsa", "/org/bluealsa").
+		CallWithContext(ctx, ifaceObjMgr+".GetManagedObjects", 0).Store(&objs) != nil {
+		return nil
+	}
+	pcms := map[dbus.ObjectPath]map[string]dbus.Variant{}
+	for path, ifs := range objs {
+		if p, ok := ifs["org.bluealsa.PCM1"]; ok && isBTSink(p) {
+			pcms[path] = p
+		}
+	}
+	return pcms
+}
+
+// isBTSink: a PCM carrying audio received over A2DP (what bluealsa-aplay plays).
+func isBTSink(p map[string]dbus.Variant) bool {
+	t, _ := p["Transport"].Value().(string)
+	m, _ := p["Mode"].Value().(string)
+	return t == "A2DP-sink" && m == "source"
+}
+
+// btFloor is the floor in frames: 20 ms at the stream's rate.
+func btFloor(rate int) int {
+	if rate < 8000 || rate > 192000 {
+		return btFloorFrames
+	}
+	return rate * 20 / 1000
 }
 
 func fcntl(fd int, cmd, arg uintptr) (uintptr, syscall.Errno) {
@@ -107,7 +221,7 @@ func queuedFrames(fd int) int {
 // would have played next. Every writer and reader moves whole frames, so this keeps the
 // stream frame-aligned.
 func discard(fd int, frames int, buf []byte) int {
-	n, err := syscall.Read(fd, buf[:frames*4])
+	n, err := syscall.Read(fd, buf[:min(frames, len(buf)/4)*4])
 	if err != nil || n < 0 {
 		return 0
 	}
@@ -115,7 +229,8 @@ func discard(fd int, frames int, buf []byte) int {
 }
 
 // regulate holds one stream's pipe through /proc until bluealsa-aplay closes it.
-func regulate(path, id string) {
+// deploy/btreg.c is the same loop; keep the two in step.
+func regulate(path, id string, rate int, freshMode bool) {
 	defer btActive.Delete(id)
 	fd, err := syscall.Open(path, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
@@ -134,7 +249,9 @@ func regulate(path, id string) {
 	}
 	log.Printf("bt latency: regulating stream %s", id)
 
+	target := btFloor(rate)
 	floor, pending, dropped, ticks := 1<<30, 0, 0, 0
+	win, idle, fresh := 0, 0, freshMode // ticks into this window
 	t := time.NewTicker(btTick)
 	defer t.Stop()
 	for range t.C {
@@ -148,18 +265,34 @@ func regulate(path, id string) {
 		if q < 0 {
 			break
 		}
-		if pending > 0 && q > btFloorFrames/2 {
-			n := discard(fd, min(pending, btStepFrames, q), buf)
+		step := btStepFrames
+		if freshMode && pending > btFastPending {
+			step = btFastStep
+		}
+		if pending > 0 && q > target/2 {
+			n := discard(fd, min(pending, step, q), buf)
 			pending -= n
 			dropped += n
 			q -= n
 		}
 		floor = min(floor, q)
-		if ticks%btWindow == 0 {
-			if floor > btFloorFrames {
-				pending = floor - btFloorFrames
+		win++
+		if idle++; q > 0 { // consecutive empty ticks
+			idle = 0
+		}
+		if freshMode && idle >= btIdleTicks { // paused: measure afresh on resume
+			fresh, win, floor, pending = true, 0, 1<<30, 0
+		}
+		if fresh && win == btFreshWindow {
+			if floor > target+btFreshMargin {
+				pending = floor - (target + btFreshMargin)
 			}
-			floor = 1 << 30
+			fresh, win, floor = false, 0, 1<<30
+		} else if win == btWindow {
+			if floor > target {
+				pending = floor - target
+			}
+			win, floor = 0, 1<<30
 		}
 		if ticks%(btWindow*6) == 0 && dropped > 0 { // once a minute
 			log.Printf("bt latency: trimmed %d frames of backlog in the last minute", dropped)
