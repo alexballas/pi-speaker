@@ -2,3 +2,4 @@
 deploy/speakerd
 deploy/mpd
 deploy/btreg
+__pycache__/
