@@ -1,4 +1,4 @@
-# Minimal MPD (built by build-mpd.sh: curl input, FFmpeg decoder, ALSA output only).
+# Minimal MPD (built by build-mpd.sh: curl input, static audio-only FFmpeg, ALSA output).
 # Debian's MPD links 326 libraries and needs ~19 s just to start on a Pi Zero W; this one
 # starts in ~1.3 s. It only plays what upmpdcli gives it, and is socket-activated
 # (mpd.socket) on upmpdcli's first connection.
@@ -14,3 +14,7 @@ Group=audio
 ExecStart=/usr/local/bin/mpd --systemd /etc/mpd.conf
 Restart=on-failure
 RestartSec=2
+# Real-time priority for MPD's output and ALSA I/O threads (MPD requests FIFO 40 itself, with
+# SCHED_RESET_ON_FORK): the dmix buffer is only 27 ms. Below Bluetooth's 50. Same as upstream's unit.
+LimitRTPRIO=40
+LimitRTTIME=infinity
