@@ -1,0 +1,12 @@
+# MPD is socket-activated: it starts when upmpdcli first connects (after Wi-Fi is up),
+# so its ~3 s startup on the Zero never competes with boot. Localhost only.
+# Not tied to upmpdcli's lifecycle: MPD (idle, 0% CPU) survives upmpdcli restarts, which
+# keeps those fast. The web UI's UPnP switch stops all three units explicitly.
+[Unit]
+Description=MPD control socket (for upmpdcli)
+
+[Socket]
+ListenStream=127.0.0.1:6600
+
+[Install]
+WantedBy=sockets.target

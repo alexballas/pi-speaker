@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi speaker stack</title>
+<meta name="claude:search" content="An illustrated overview of a Raspberry Pi Zero W wireless speaker: how AirPlay 2, UPnP/DLNA and Bluetooth audio flow through ALSA dmix to one USB sound card, controlled by a small Go web UI. Includes a signal-path diagram, memory usage per process, boot timeline, before/after boot tuning bars, ports and file locations. A system architecture explainer and reference sheet.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600&family=Inter:wght@400;500;600&display=swap">
+<style>
+:root{color-scheme:light dark;
+--bg:light-dark(#ffffff,#07130d);--ink:light-dark(#0b0b10,#e6f3ec);--soft:light-dark(#4a4d55,#a9bdb2);
+--green:light-dark(#00a862,#0c7a4b);--onband:light-dark(#0b0b10,#effaf4);--deep:light-dark(#00804a,#3ccf8e);
+--mist:light-dark(#eafaf2,#0d2219);--rule:light-dark(#d6e8de,#1e3a2c);--grey:light-dark(#b9bdc4,#4b5a52);
+--board:light-dark(#0f7d4e,#0a3f28);--card:light-dark(#ffffff,#0f1f17)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:72px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",Inter,sans-serif;font-weight:500;line-height:1.05;margin:0}
+h1{font-size:clamp(34px,5vw,52px)}
+h2{font-size:clamp(26px,3.4vw,36px);margin-bottom:10px}
+h3{font-size:19px;margin-bottom:6px}
+p{max-width:68ch;margin:0 0 12px}
+a{color:inherit}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.wrap{max-width:1240px;margin:0 auto}
+.lede{font-size:18px;color:var(--soft);margin-top:14px;max-width:60ch}
+nav.scroll{display:flex;gap:6px;overflow-x:auto;padding:10px max(5vw,16px);border-bottom:1px solid var(--rule);background:var(--bg)}
+nav.scroll a{flex:none;text-decoration:none;padding:10px 14px;border-radius:999px;font-size:15px;color:var(--soft)}
+nav.scroll a:hover,nav.scroll a:focus-visible{background:var(--mist);color:var(--ink);outline:none}
+@media(min-width:900px){nav.scroll{position:sticky;top:0;z-index:5}}
+.hero{background:var(--green);color:var(--onband)}
+.hero .lede{color:var(--onband);opacity:.85}
+figure{margin:0}
+.diagram{overflow-x:auto;margin-top:clamp(18px,3vw,32px)}
+.diagram svg{display:block;width:100%;min-width:640px;height:auto}
+figcaption{font-size:14px;margin-top:10px;max-width:80ch}
+.hero figcaption{opacity:.85}
+.figs{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:0;border-top:2px solid var(--ink);border-bottom:1px solid var(--rule)}
+.figs div{padding:18px 16px 16px 0}
+.figs b{display:block;font:500 clamp(30px,4vw,44px)/1 "Space Grotesk",sans-serif}
+.figs b em{font-style:normal;color:var(--deep)}
+.figs span{font-size:14px;color:var(--soft)}
+.grid2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:clamp(24px,4vw,56px);margin-top:20px}
+.mist{background:var(--mist)}
+.rows{display:grid;gap:6px;margin-top:14px}
+.row{display:grid;grid-template-columns:minmax(0,9.5em) minmax(0,1fr) 4.2em;align-items:center;gap:10px;font-size:14px;border-radius:6px;padding:2px 0}
+.row:hover{background:var(--mist)}
+.mist .row:hover{background:var(--bg)}
+.row .lab{text-align:right;color:var(--soft);overflow-wrap:anywhere}
+.track{height:18px;position:relative}
+.bar{height:100%;background:var(--deep);border-radius:0 4px 4px 0}
+.bar.was{background:var(--grey)}
+.bar.thin{height:8px;margin-top:5px}
+.row .v{font-variant-numeric:tabular-nums;font-weight:500}
+.note{font-size:13px;color:var(--soft);margin-top:10px}
+.key{display:flex;gap:16px;flex-wrap:wrap;font-size:14px;color:var(--soft);margin-top:8px}
+.key i{display:inline-block;width:12px;height:12px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.pair{margin-top:12px}
+.pair h3{font-size:15px;font-family:Inter,sans-serif;font-weight:600;margin-bottom:4px}
+.steps{display:flex;flex-wrap:wrap;gap:10px;align-items:stretch;margin-top:18px}
+.step{flex:1 1 200px;background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:16px}
+.step b{display:block;font-family:"Space Grotesk",sans-serif;font-weight:500;font-size:18px;margin-bottom:4px}
+.step ul{margin:6px 0 0;padding-left:18px;font-size:14px}
+.arrow{flex:0 0 auto;align-self:center;font-size:22px;color:var(--deep)}
+@media(max-width:700px){.arrow{display:none}}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;padding:9px 10px 9px 0;border-bottom:1px solid var(--rule);vertical-align:top}
+th{font-weight:600;font-size:14px;color:var(--soft)}
+code{font:14px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;overflow-wrap:anywhere}
+pre{overflow-x:auto;background:var(--card);border:1px solid var(--rule);border-radius:10px;padding:16px;margin:0}
+pre code{overflow-wrap:normal}
+.codehead{display:flex;justify-content:space-between;align-items:end;margin:18px 0 8px;gap:12px}
+button{font:500 15px Inter,sans-serif;min-height:44px;padding:0 18px;border-radius:999px;border:1px solid var(--ink);background:var(--bg);color:var(--ink);cursor:pointer}
+button:focus-visible{outline:3px solid var(--deep);outline-offset:2px}
+.know{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:18px 32px;margin-top:18px}
+.know div{border-top:2px solid var(--ink);padding-top:10px}
+.know div.hot{border-top-color:var(--deep)}
+.know p{font-size:15px}
+footer{font-size:13px;color:var(--soft)}
+#tip{position:fixed;pointer-events:none;background:var(--ink);color:var(--bg);font-size:13px;padding:6px 10px;border-radius:6px;max-width:260px;opacity:0;transition:opacity .1s;z-index:9}
+@media(prefers-reduced-motion:reduce){#tip{transition:none}}
+pre,.scroll{overflow-x:auto}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--soft)}.stack td:empty{display:none}.row{grid-template-columns:minmax(0,7.5em) minmax(0,1fr) 3.8em}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<header class="band hero">
+<div class="wrap">
+<h1>Pi speaker stack</h1>
+<p class="lede">Three ways to send it audio, one shared mix, one volume, one USB sound card, all on a Raspberry Pi Zero W with 426&nbsp;MB of RAM. A small Go program, <code>speakerd</code>, generates every config file and runs the web page.</p>
+
+<figure class="diagram">
+<svg viewBox="0 0 1100 560" role="img" aria-label="Signal path: AirPlay, UPnP/DLNA and Bluetooth arrive at their receivers on the Pi, all play into one ALSA dmix device and out through the USB sound card to the speaker. The web UI writes the configs and moves the same hardware volume control." font-family="Inter, sans-serif" font-size="13">
+<defs>
+<marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker>
+<linearGradient id="cone" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#5b6070"/><stop offset="1" stop-color="#15171d"/></linearGradient>
+<linearGradient id="cab" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2a2d36"/><stop offset="1" stop-color="#15171d"/></linearGradient>
+</defs>
+<g style="color:var(--onband)" stroke="currentColor" fill="none" stroke-width="1.6">
+
+<!-- sources -->
+<g font-weight="600" fill="currentColor" stroke="none">
+<text x="20" y="38" font-size="12" font-weight="500" opacity=".8">What sends audio</text>
+</g>
+<g>
+<rect x="20" y="58" width="150" height="70" rx="12" fill="var(--card)" stroke="none"/>
+<rect x="20" y="168" width="150" height="70" rx="12" fill="var(--card)" stroke="none"/>
+<rect x="20" y="278" width="150" height="70" rx="12" fill="var(--card)" stroke="none"/>
+<rect x="20" y="432" width="150" height="70" rx="12" fill="var(--card)" stroke="none"/>
+</g>
+<g fill="var(--ink)" stroke="none" font-weight="600">
+<text x="95" y="88" text-anchor="middle">iPhone / Mac</text>
+<text x="95" y="198" text-anchor="middle">DLNA app / TV</text>
+<text x="95" y="308" text-anchor="middle">Phone</text>
+<text x="95" y="462" text-anchor="middle">Browser</text>
+</g>
+<g fill="var(--soft)" stroke="none" font-size="12">
+<text x="95" y="108" text-anchor="middle">Music, Spotify…</text>
+<text x="95" y="218" text-anchor="middle">go2tv, BubbleUPnP…</text>
+<text x="95" y="328" text-anchor="middle">any Bluetooth app</text>
+<text x="95" y="482" text-anchor="middle">raspberrypi.local</text>
+</g>
+
+<!-- Pi board -->
+<rect x="270" y="30" width="515" height="500" rx="22" fill="var(--board)" stroke="none"/>
+<g fill="var(--green)" stroke="none" opacity=".9">
+<circle cx="295" cy="55" r="8"/><circle cx="760" cy="55" r="8"/><circle cx="295" cy="505" r="8"/><circle cx="760" cy="505" r="8"/>
+</g>
+<g fill="#d8b24a" stroke="none">
+<rect x="360" y="40" width="330" height="10" rx="2" opacity=".85"/>
+</g>
+<text x="318" y="76" fill="#effaf4" stroke="none" font-family="Space Grotesk, sans-serif" font-size="15" font-weight="500">Raspberry Pi Zero W</text>
+
+<!-- arrows source -> daemon -->
+<g marker-end="url(#ah)">
+<line x1="172" y1="93" x2="297" y2="93"/>
+<line x1="172" y1="203" x2="297" y2="203"/>
+<line x1="172" y1="313" x2="297" y2="313"/>
+<line x1="172" y1="467" x2="297" y2="467"/>
+</g>
+<g fill="currentColor" stroke="none" font-size="11.5" font-weight="500">
+<text x="176" y="84">AirPlay 2</text>
+<text x="176" y="194">UPnP :49494</text>
+<text x="176" y="304">A2DP</text>
+<text x="176" y="458">HTTP :80</text>
+</g>
+
+<!-- daemons -->
+<g fill="var(--card)" stroke="none">
+<rect x="300" y="62" width="215" height="62" rx="10"/>
+<rect x="300" y="172" width="215" height="62" rx="10"/>
+<rect x="300" y="282" width="215" height="62" rx="10"/>
+<rect x="300" y="436" width="215" height="62" rx="10"/>
+</g>
+<g fill="var(--ink)" stroke="none" font-weight="600">
+<text x="314" y="88">shairport-sync</text>
+<text x="314" y="198">upmpdcli → MPD</text>
+<text x="314" y="308">bluealsa → bluealsa-aplay</text>
+<text x="314" y="462">speakerd serve</text>
+</g>
+<g fill="var(--soft)" stroke="none" font-size="12">
+<text x="314" y="108">+ nqptp clock sync</text>
+<text x="314" y="218">own MPD, starts on demand</text>
+<text x="314" y="328">+ speakerd bt-agent (pairing)</text>
+<text x="314" y="482">Go, exits after 3 idle min</text>
+</g>
+
+<!-- dmix -->
+<rect x="575" y="62" width="150" height="282" rx="12" fill="var(--card)" stroke="none"/>
+<text x="650" y="190" text-anchor="middle" fill="var(--ink)" stroke="none" font-weight="600" font-size="15">ALSA dmix</text>
+<text x="650" y="210" text-anchor="middle" fill="var(--soft)" stroke="none" font-size="12">mixes all three</text>
+<text x="650" y="226" text-anchor="middle" fill="var(--soft)" stroke="none" font-size="12">44.1 kHz stereo</text>
+<g marker-end="url(#ah)" stroke="#effaf4">
+<line x1="517" y1="93" x2="572" y2="93"/>
+<line x1="517" y1="203" x2="572" y2="203"/>
+<line x1="517" y1="313" x2="572" y2="313"/>
+</g>
+
+<!-- config writes -->
+<g stroke="#effaf4" stroke-dasharray="5 5" marker-end="url(#ah)">
+<path d="M515 452 C 560 452 600 420 640 350"/>
+</g>
+<text x="560" y="410" fill="#effaf4" stroke="none" font-size="11.5" font-weight="500">writes configs,</text>
+<text x="560" y="425" fill="#effaf4" stroke="none" font-size="11.5" font-weight="500">restarts services</text>
+
+<!-- USB out -->
+<g marker-end="url(#ah)">
+<line x1="727" y1="203" x2="818" y2="203"/>
+</g>
+<text x="740" y="194" fill="#effaf4" stroke="none" font-size="11.5" font-weight="500">USB</text>
+
+<!-- USB card -->
+<rect x="822" y="150" width="120" height="110" rx="12" fill="var(--card)" stroke="none"/>
+<rect x="808" y="188" width="16" height="30" rx="3" fill="#9aa0ab" stroke="none"/>
+<text x="882" y="182" text-anchor="middle" fill="var(--ink)" stroke="none" font-weight="600">USB audio</text>
+<text x="882" y="200" text-anchor="middle" fill="var(--soft)" stroke="none" font-size="12">card "Device"</text>
+<circle cx="882" cy="230" r="14" fill="var(--green)" stroke="none"/>
+<line x1="882" y1="230" x2="891" y2="221" stroke="var(--card)" stroke-width="3" stroke-linecap="round"/>
+<text x="882" y="282" text-anchor="middle" fill="currentColor" stroke="none" font-size="12" font-weight="600">volume "Speaker"</text>
+<text x="882" y="298" text-anchor="middle" fill="currentColor" stroke="none" font-size="11.5">one control for all</text>
+
+<!-- volume link from web UI -->
+<path d="M515 478 C 700 520 870 470 882 312" stroke="#effaf4" stroke-dasharray="2 5" stroke-linecap="round" marker-end="url(#ah)"/>
+<text x="690" y="512" fill="#effaf4" stroke="none" font-size="11.5" font-weight="500">volume slider</text>
+
+<!-- speaker cabinet -->
+<line x1="944" y1="205" x2="975" y2="205" marker-end="url(#ah)"/>
+<ellipse cx="1030" cy="372" rx="52" ry="9" fill="#000" opacity=".18" stroke="none"/>
+<rect x="980" y="110" width="100" height="258" rx="14" fill="url(#cab)" stroke="none"/>
+<rect x="980" y="110" width="10" height="258" rx="5" fill="#fff" opacity=".08" stroke="none"/>
+<circle cx="1030" cy="160" r="20" fill="url(#cone)" stroke="none"/>
+<circle cx="1030" cy="160" r="7" fill="#0b0b10" stroke="none"/>
+<circle cx="1030" cy="270" r="40" fill="url(#cone)" stroke="none"/>
+<circle cx="1030" cy="270" r="40" stroke="#fff" stroke-opacity=".12" stroke-width="3"/>
+<circle cx="1030" cy="270" r="13" fill="#0b0b10" stroke="none"/>
+<circle cx="1026" cy="266" r="4" fill="#fff" opacity=".18" stroke="none"/>
+</g>
+</svg>
+<figcaption>Every source ends in the same <code>dmix</code> device, so all three can play at once. AirPlay, UPnP, Bluetooth and the web UI slider all move the card's hardware volume control <code>Speaker</code>; whoever changed it last sets the level for everyone.</figcaption>
+</figure>
+</div>
+</header>
+
+<nav class="scroll" aria-label="Sections">
+<a href="#parts">Parts</a><a href="#config">Config</a><a href="#memory">Memory</a><a href="#boot">Boot</a><a href="#network">Ports &amp; network</a><a href="#files">Where things live</a><a href="#deploy">Deploy</a><a href="#know">Things to know</a>
+</nav>
+
+<section class="band" id="parts">
+<div class="wrap">
+<div class="figs">
+<div><b>112 <em>MB</em></b><span>in use, of 426 MB</span></div>
+<div><b>314 <em>MB</em></b><span>available</span></div>
+<div><b>~27 <em>s</em></b><span>power-on to Wi-Fi address</span></div>
+<div><b>1.3 <em>s</em></b><span>our MPD's start (Debian's: 19 s)</span></div>
+<div><b>0 <em>MB</em></b><span>web UI when idle</span></div>
+</div>
+
+<h2 style="margin-top:clamp(28px,4vw,48px)">Each receiver is a separate program</h2>
+<p>Each can be turned on or off from the web UI. Nothing new waits on boot: the receivers start after Wi-Fi is up or on first use.</p>
+<table class="stack">
+<thead><tr><th>Source</th><th>Software</th><th>Starts</th><th>Memory</th></tr></thead>
+<tbody id="parts-t"></tbody>
+</table>
+</div>
+</section>
+
+<section class="band mist" id="config">
+<div class="wrap">
+<h2>One settings file, everything else generated</h2>
+<p>Edit <code>/etc/speaker/speaker.conf</code> in the web UI, or by hand and then run <code>sudo speakerd apply</code>. The generated files are overwritten, so don't edit them.</p>
+<div class="steps">
+<div class="step"><b>speaker.conf</b>Name, AirPlay / UPnP / Bluetooth on or off, output card, volume control, DAC overlay.</div>
+<div class="arrow" aria-hidden="true">→</div>
+<div class="step"><b>speakerd apply</b>Checks the values, then rewrites only the files whose content changed.</div>
+<div class="arrow" aria-hidden="true">→</div>
+<div class="step"><b>Generated files</b><ul id="gen"></ul></div>
+<div class="arrow" aria-hidden="true">→</div>
+<div class="step"><b>Restarts only what changed</b>Plus a reboot flag when <code>config.txt</code> changes (DAC overlay, Bluetooth hardware off).</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="memory">
+<div class="wrap">
+<h2>Memory: a quarter used, no pressure</h2>
+<p>Real memory share per process (PSS), measured on 15 December 2026 with all three receivers enabled.</p>
+<div class="grid2">
+<div>
+<h3>Largest processes</h3>
+<div class="rows" id="mem"></div>
+<p class="note">mpd was running because of a volume test, speakerd because of an open web page, and journald was measured before the log moved to RAM; it now uses about 6 MB. My two SSH sessions, about 7 MB, are left out.</p>
+</div>
+<div>
+<h3>Whole system</h3>
+<div class="rows" id="sys"></div>
+<p class="note">Most of the file cache is freed as soon as programs need memory. There is no swap: <code>boot-tune.sh</code> turns off the zram swap setup, which cost 3.4 s at every boot.</p>
+<h3 style="margin-top:26px">Our MPD against Debian's</h3>
+<div id="mpd"></div>
+<div class="key"><span><i style="background:var(--grey)"></i>Debian package</span><span><i style="background:var(--deep)"></i>our build</span></div>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band mist" id="boot">
+<div class="wrap">
+<h2>Boot: reachable about 27 s after power-on</h2>
+<p>Times from power-on, kernel clock. The Zero has one core, so whatever loads early delays Wi-Fi, which is why Bluetooth only starts after Wi-Fi has an address.</p>
+<div class="grid2">
+<div>
+<h3>Milestones today</h3>
+<div class="rows" id="tl"></div>
+</div>
+<div>
+<h3>Before and after <code>boot-tune.sh</code></h3>
+<div id="ba"></div>
+<div class="key"><span><i style="background:var(--grey)"></i>before</span><span><i style="background:var(--deep)"></i>after</span></div>
+<p class="note">The Wi-Fi times were already measured with the generator fix applied. Measured without SSH polling during boot, which skews numbers on one core.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band" id="network">
+<div class="wrap">
+<h2>Ports and network</h2>
+<div class="grid2">
+<table class="stack">
+<thead><tr><th>Port</th><th>What</th><th>Open to</th></tr></thead>
+<tbody id="ports"></tbody>
+</table>
+<div>
+<p><b>Wi-Fi:</b> <code>wpa_supplicant@wlan0</code> joins the network and <code>systemd-networkd</code> gets the address by DHCP. The settings are in <code>/etc/wpa_supplicant/wpa_supplicant-wlan0.conf</code>, with the password stored as a hash. NetworkManager isn't used.</p>
+<p><b>Discovery:</b> <code>avahi</code> announces <code>raspberrypi.local</code>, the AirPlay service and the web UI. UPnP announces itself with SSDP.</p>
+<p><b>Logs:</b> kept in RAM only and capped at 8 MB, so nothing is written to the SD card and logs are lost at every reboot.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section class="band mist" id="files">
+<div class="wrap">
+<h2>Where things live</h2>
+<table class="stack">
+<thead><tr><th>What</th><th>Where</th></tr></thead>
+<tbody id="where"></tbody>
+</table>
+</div>
+</section>
+
+<section class="band" id="deploy">
+<div class="wrap">
+<h2>Build and deploy from the PC</h2>
+<p>The installer can safely be run again. On its first run it backs up the files it will start generating to <code>/root/speakerd-backup/</code>.</p>
+<div class="codehead"><h3>Commands</h3><button id="copy" type="button">Copy</button></div>
+<pre><code id="cmds">CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build -trimpath -ldflags="-s -w" -o deploy/speakerd .
+./build-mpd.sh user@raspberrypi.local   # only when changing MPD
+scp -r deploy user@raspberrypi.local:speaker-deploy
+ssh user@raspberrypi.local sudo speaker-deploy/install.sh</code></pre>
+<p class="note">Optional and separate: <code>sudo speaker-deploy/boot-tune.sh</code> (boot speed-ups, log in RAM); <code>--undo</code> reverts it.</p>
+</div>
+</section>
+
+<section class="band mist" id="know">
+<div class="wrap">
+<h2>Things to know</h2>
+<div class="know" id="knowl"></div>
+</div>
+</section>
+
+<footer class="band"><div class="wrap">Figures measured on the speaker on 15 December 2026; boot before/after and MPD start times come from the repository README.</div></footer>
+
+<div id="tip" role="tooltip"></div>
+
+<script>
+{
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+const parts=[
+ ['AirPlay 2','shairport-sync + nqptp (from pi-build.sh)','At boot','11 MB'],
+ ['UPnP / DLNA','upmpdcli 1.10 → own MPD 0.24 build','After Wi-Fi; MPD on first use','6.5 + 17.5 MB'],
+ ['Bluetooth','BlueZ 5.82, bluez-alsa 4.3.1, speakerd bt-agent','Right after Wi-Fi','≈ 7 MB'],
+ ['Web UI','speakerd serve (Go)','On first request; exits after 3 idle min','0 / 8.7 MB']];
+$('parts-t').innerHTML=parts.map(r=>'<tr>'+r.map((c,i)=>i?`<td>${esc(c)}</td>`:`<td><b>${esc(c)}</b></td>`).join('')+'</tr>').join('');
+
+$('gen').innerHTML=['/etc/shairport-sync.conf','/etc/asound.conf','/etc/upmpdcli.conf','/etc/mpd.conf','/etc/speaker/bluealsa-aplay.env','end of /boot/firmware/config.txt'].map(f=>`<li><code>${esc(f)}</code></li>`).join('');
+
+const bars=(el,rows,max,unit,cls)=>{el.innerHTML=rows.map(([l,v,tip,c])=>`<div class="row" data-tip="${esc(tip||l+': '+v+' '+unit)}"><span class="lab">${esc(l)}</span><span class="track"><span class="bar ${c||cls||''}" style="display:block;width:${(v/max*100).toFixed(1)}%"></span></span><span class="v">${esc(v)} ${esc(unit)}</span></div>`).join('')};
+
+const mem=[['mpd',17.5,'mpd: 17.5 MB. Only runs once a UPnP client connects'],['journald',17.1,'systemd-journald: 17.1 MB before the RAM-only log; now about 6 MB'],['shairport-sync',11.0],['speakerd',8.7,'speakerd: 8.7 MB while the web UI is open; 0 when idle'],['upmpdcli',6.5],['wpa_supplicant',4.7],['systemd',4.4,'systemd (PID 1): 4.4 MB'],['bluealsa',3.3],['user systemd',3.2],['networkd',2.7,'systemd-networkd: 2.7 MB'],['udevd',2.6,'systemd-udevd: 2.6 MB'],['bluetoothd',2.1]];
+bars($('mem'),mem,18,'MB');
+bars($('sys'),[['Total',426,'Total RAM: 426 MB','was'],['Programs',112,'Used by programs: 112 MB'],['Available',314,'Available: 314 MB, mostly file cache that is freed on demand'],['File cache',292,'Buffers and file cache: 292 MB','was']],426,'MB');
+
+const pairs=(el,groups,unit)=>{el.innerHTML=groups.map(([h,a,b,max])=>`<div class="pair"><h3>${esc(h)}</h3><div class="rows" style="margin-top:4px"></div></div>`).join('');
+ [...el.querySelectorAll('.rows')].forEach((r,i)=>{const [h,a,b,max,u,la,lb]=groups[i];bars(r,[[la||'before',a,`${h}, ${la||'before'}: ${a} ${u||unit}`,'was thin'],[lb||'after',b,`${h}, ${lb||'after'}: ${b} ${u||unit}`,'thin']],max,u||unit)})};
+pairs($('mpd'),[['Time to start',19,1.3,20,'s','Debian','ours'],['Memory',46,17.5,50,'MB','Debian','ours']]);
+pairs($('ba'),[['systemd userspace',28.9,20.3,50],['Generators done',12,7,50],['Wi-Fi address',27.5,27.4,50],['Bluetooth ready',50,39,50]],'s');
+
+bars($('tl'),[['Root mounted',3.6],['Kernel done',5.6],['Generators done',7],['Boot finished',26.2,'Userspace done: 5.6 s kernel + 20.6 s userspace'],['Wi-Fi address',27.4,'Wi-Fi address: AirPlay and UPnP reachable from here'],['Bluetooth ready',39]],40,'s');
+
+const ports=[['80','Web UI (speakerd, opened by systemd)','LAN, no login'],['7000 + others','AirPlay 2 (shairport-sync)','LAN'],['49494','UPnP/DLNA renderer (upmpdcli)','LAN'],['6600','MPD control','localhost only'],['22','SSH, sshd started on connect','LAN'],['5353 UDP','mDNS (avahi)','LAN']];
+$('ports').innerHTML=ports.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
+
+const where=[['Source code, deploy scripts','pi-speaker folder on the PC (not a git repository)'],['Settings: the one file to edit','/etc/speaker/speaker.conf'],['Programs','/usr/local/bin/speakerd, /usr/local/bin/mpd'],['systemd units and drop-ins','/etc/systemd/system/ (speakerd.socket, upmpdcli, mpd, bluealsa*.d, speaker-bt-*)'],['Original configs backed up','/root/speakerd-backup/'],['Log settings','/etc/systemd/journald.conf.d/99-speaker-volatile.conf'],['Wi-Fi','/etc/wpa_supplicant/wpa_supplicant-wlan0.conf'],['AirPlay base install','~/pi-build.sh on the Pi']];
+$('where').innerHTML=where.map(r=>`<tr><td>${esc(r[0])}</td><td><code>${esc(r[1])}</code></td></tr>`).join('');
+
+const know=[
+ ['The web UI has no login','Anyone on the network can change settings or reboot. Requests from other websites are refused.',1],
+ ['One volume, last change wins','A DLNA app that sends 100% when it connects sets the speaker to 100% for everyone. Bluetooth only follows the phone while playing.',1],
+ ['Logs are lost at reboot','The log is kept in RAM to spare the SD card. Use boot-tune.sh --undo to save logs on the card again.'],
+ ['Bluetooth is hidden by default','"Visible for pairing" opens a 3-minute window. Phones that are already paired can always connect.'],
+ ['No swap','Fine at about 110 MB used. Swap was turned off to save 3.4 s at every boot.'],
+ ['Changing the DAC needs a reboot','A new overlay or turning Bluetooth hardware off changes config.txt; the web UI shows when a reboot is needed.']];
+$('knowl').innerHTML=know.map(([h,t,hot])=>`<div class="${hot?'hot':''}"><h3>${esc(h)}</h3><p>${esc(t)}</p></div>`).join('');
+
+$('copy').addEventListener('click',async e=>{try{await navigator.clipboard.writeText($('cmds').textContent);e.target.textContent='Copied'}catch{e.target.textContent='Copy failed: select the text'}setTimeout(()=>e.target.textContent='Copy',2000)});
+
+const tip=$('tip');
+document.addEventListener('pointermove',e=>{const t=e.target.closest('[data-tip]');if(!t){tip.style.opacity=0;return}
+ tip.textContent=t.dataset.tip;tip.style.opacity=1;
+ const x=Math.min(e.clientX+14,innerWidth-tip.offsetWidth-8),y=e.clientY+18+tip.offsetHeight>innerHeight?e.clientY-tip.offsetHeight-10:e.clientY+18;
+ tip.style.left=x+'px';tip.style.top=y+'px'});
+document.addEventListener('pointerleave',()=>tip.style.opacity=0);
+}
+</script>
+</body>
+</html>

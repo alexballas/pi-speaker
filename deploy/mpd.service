@@ -1,0 +1,16 @@
+# Minimal MPD (built by build-mpd.sh: curl input, FFmpeg decoder, ALSA output only).
+# Debian's MPD links 326 libraries and needs ~19 s just to start on a Pi Zero W; this one
+# starts in ~1.3 s. It only plays what upmpdcli gives it, and is socket-activated
+# (mpd.socket) on upmpdcli's first connection.
+[Unit]
+Description=Music Player Daemon (player for upmpdcli)
+Requires=mpd.socket
+After=sound.target mpd.socket
+
+[Service]
+Type=notify
+User=mpd
+Group=audio
+ExecStart=/usr/local/bin/mpd --systemd /etc/mpd.conf
+Restart=on-failure
+RestartSec=2

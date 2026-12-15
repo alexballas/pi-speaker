@@ -1,0 +1,20 @@
+# UPnP/DLNA + OpenHome renderer, a front-end to MPD. Replaces the package unit, which
+# waits for network-online.target and so would put the Wi-Fi wait on the boot path.
+# Here the wait happens inside ExecStart: boot never waits for it and it costs no CPU.
+# MPD is started on demand through mpd.socket when upmpdcli first connects.
+[Unit]
+Description=UPnP/DLNA renderer (upmpdcli + MPD)
+Wants=mpd.socket
+After=mpd.socket systemd-networkd.service avahi-daemon.service
+
+[Service]
+User=upmpdcli
+CacheDirectory=upmpdcli
+ExecStart=/bin/sh -c '/usr/lib/systemd/systemd-networkd-wait-online -q -i wlan0 -4 --timeout=0; exec /usr/bin/upmpdcli -c /etc/upmpdcli.conf'
+Restart=always
+RestartSec=2
+# Nothing to save on exit; never let a lost MPD connection make a stop/restart hang.
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

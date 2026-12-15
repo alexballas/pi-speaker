@@ -1,0 +1,8 @@
+[Unit]
+Description=Speaker web UI (socket)
+
+[Socket]
+ListenStream=80
+
+[Install]
+WantedBy=sockets.target

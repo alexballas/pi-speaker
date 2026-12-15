@@ -1,0 +1,7 @@
+# Started on the first HTTP connection; exits again after a few idle minutes.
+[Unit]
+Description=Speaker web UI
+Requires=speakerd.socket
+
+[Service]
+ExecStart=/usr/local/bin/speakerd serve
