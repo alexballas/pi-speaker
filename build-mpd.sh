@@ -1,6 +1,6 @@
 #!/bin/sh
 # Cross-compile a minimal MPD for the Pi Zero W (ARMv6, Raspbian trixie) on a Linux PC.
-# Needs: clang, meson, ninja, make, llvm-ar/nm/ranlib/strip, curl, rsync, ssh access to the
+# Needs: clang, meson, ninja, make, llvm-ar/nm/ranlib/strip, curl, gpg, rsync, ssh access to the
 # Pi. No root needed on the PC: lld is unpacked from Ubuntu's package into the work dir.
 # FFmpeg is built here too, static and audio-only: Debian's shared one drags ~140 libraries
 # (x264, x265, aom, rsvg, X11, bluray...) into MPD, about 1 s of relocations per start.
@@ -36,18 +36,29 @@ if [ ! -x "$LLD" ]; then
 	(cd "$W/lld" && apt-get download "lld-$CLANGV" && dpkg -x lld-"$CLANGV"_*.deb root)
 fi
 
-# 3. Source, signature-checked (Max Kellermann, 0392335A78083894A4301C43236E8A58C6DB4512).
-cd "$W/src"
-if [ ! -d mpd-$V ]; then
-	curl -sfLO https://www.musicpd.org/download/mpd/0.24/mpd-$V.tar.xz
-	curl -sfLO https://www.musicpd.org/download/mpd/0.24/mpd-$V.tar.xz.sig
+# fetch URL SIGURL FINGERPRINT DIR: download a tarball, require a good signature made by
+# exactly that key (whatever the keyserver returns), then unpack it via a temp dir so an
+# interrupted run never leaves a half-extracted DIR that later runs would trust.
+fetch() {
+	t=${1##*/}
+	curl -sfLO "$1"
+	curl -sfL -o "$t.sig" "$2"
 	G=$(mktemp -d)
-	curl -sfL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x0392335A78083894A4301C43236E8A58C6DB4512" |
-		GNUPGHOME=$G gpg -q --import
-	GNUPGHOME=$G gpg --verify mpd-$V.tar.xz.sig mpd-$V.tar.xz
-	rm -rf "$G"
-	tar xf mpd-$V.tar.xz
-fi
+	curl -sfL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0x$3" | GNUPGHOME=$G gpg -q --import
+	GNUPGHOME=$G gpg --status-fd 1 --verify "$t.sig" "$t" 2>/dev/null |
+		grep -q "^\[GNUPG:\] VALIDSIG $3 " || { rm -rf "$G"; echo "bad signature on $t" >&2; exit 1; }
+	rm -rf "$G" "$4.tmp"
+	mkdir "$4.tmp"
+	tar xf "$t" -C "$4.tmp"
+	mv "$4.tmp/$4" "$4"
+	rm -rf "$4.tmp"
+}
+
+# 3. Source, signature-checked (Max Kellermann).
+cd "$W/src"
+[ -d mpd-$V ] || fetch https://www.musicpd.org/download/mpd/0.24/mpd-$V.tar.xz \
+	https://www.musicpd.org/download/mpd/0.24/mpd-$V.tar.xz.sig \
+	0392335A78083894A4301C43236E8A58C6DB4512 mpd-$V
 
 # 3b. FFmpeg 7.1 (same major as Debian's libavcodec61), signature-checked (FFmpeg release
 # signing key, FCF986EA15E6E293A5644F10B4322F04D67658D8), as static audio-only libraries.
@@ -57,16 +68,9 @@ fi
 # serve keeps playing: WMA, APE, WavPack, AC3/E-AC3, DTS, TrueHD, Musepack, TAK, Shorten,
 # AIFF, CAF, DSF/DFF. Decoded PCM is bit-identical to Debian's 7.1.6 build.
 FV=7.1.6
-if [ ! -d ffmpeg-$FV ]; then
-	curl -sfLO https://ffmpeg.org/releases/ffmpeg-$FV.tar.xz
-	curl -sfLO https://ffmpeg.org/releases/ffmpeg-$FV.tar.xz.asc
-	G=$(mktemp -d)
-	curl -sfL "https://keyserver.ubuntu.com/pks/lookup?op=get&search=0xFCF986EA15E6E293A5644F10B4322F04D67658D8" |
-		GNUPGHOME=$G gpg -q --import
-	GNUPGHOME=$G gpg --verify ffmpeg-$FV.tar.xz.asc ffmpeg-$FV.tar.xz
-	rm -rf "$G"
-	tar xf ffmpeg-$FV.tar.xz
-fi
+[ -d ffmpeg-$FV ] || fetch https://ffmpeg.org/releases/ffmpeg-$FV.tar.xz \
+	https://ffmpeg.org/releases/ffmpeg-$FV.tar.xz.asc \
+	FCF986EA15E6E293A5644F10B4322F04D67658D8 ffmpeg-$FV
 # Plain shell flags (F below is meson-quoted). Installed into the sysroot under /opt so that
 # PKG_CONFIG_SYSROOT_DIR maps its .pc paths like the Pi's own.
 SF="--target=arm-linux-gnueabihf -march=armv6kz -mfpu=vfp -mfloat-abi=hard --sysroot=$SYS"
@@ -86,17 +90,22 @@ cd "$W/ffbuild"
 	--enable-decoder=pcm_s8,pcm_u8,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s24be,pcm_s32le,pcm_s32be \
 	--enable-decoder=pcm_f32le,pcm_f32be,pcm_f64le,pcm_f64be,pcm_alaw,pcm_mulaw \
 	--enable-decoder=dsd_lsbf,dsd_msbf,dsd_lsbf_planar,dsd_msbf_planar,dst \
+	--enable-decoder=mjpeg,png,bmp \
 	--enable-demuxer=mp3,aac,loas,flac,ogg,mov,wav,w64,aiff,caf,au,ape,wv,asf,ac3,eac3,dts \
 	--enable-demuxer=truehd,matroska,tta,tak,shorten,mpc,mpc8,dsf,iff \
 	--enable-parser=mpegaudio,aac,aac_latm,flac,vorbis,opus,ac3,dca,mlp,tak
-# (libswresample stays: FFmpeg's Opus decoder needs it.)
+# (libswresample stays: FFmpeg's Opus decoder needs it.) The image decoders are for cover
+# art: MP3 (ID3 APIC) and M4A (covr) show it as an attached-picture stream, and without a
+# decoder avformat_find_stream_info cannot size it, so it reads 5 s of audio (max_analyze_
+# duration) and logs a warning before every such track starts, instead of ~50 frames.
 # The ARM11 has ARMv6 and VFPv2 but neither NEON nor Thumb-2. FFmpeg may use ARMv6/VFP asm
 # unconditionally (_EXTERNAL 1) and NEON/ARMv6T2 code only behind its runtime CPU check
 # (HAVE_NEON stays 1 on Linux, as in Debian's build: those paths are never selected here).
 for d in 'HAVE_ARMV6 1' 'HAVE_VFP 1' 'HAVE_ARMV6_EXTERNAL 1' 'HAVE_VFP_EXTERNAL 1' \
 	'HAVE_ARMV6T2_EXTERNAL 0' 'HAVE_NEON_EXTERNAL 0' 'HAVE_NEON_INLINE 0' \
-	'CONFIG_RUNTIME_CPUDETECT 1' 'HAVE_PTHREADS 1'; do
-	grep -q "^#define $d\$" config.h || { echo "FFmpeg config.h lacks '$d'" >&2; exit 1; }
+	'CONFIG_RUNTIME_CPUDETECT 1' 'HAVE_PTHREADS 1' 'CONFIG_OPUS_DECODER 1' \
+	'CONFIG_MJPEG_DECODER 1' 'CONFIG_PNG_DECODER 1'; do
+	grep -qh "^#define $d\$" config.h config_components.h || { echo "FFmpeg config lacks '$d'" >&2; exit 1; }
 done
 make -j"$(nproc)"
 make install DESTDIR="$SYS" >/dev/null
