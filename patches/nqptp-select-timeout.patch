@@ -1,0 +1,46 @@
+diff --git a/nqptp.c b/nqptp.c
+index 73b17f0..b39df59 100644
+--- a/nqptp.c
++++ b/nqptp.c
+@@ -291,8 +291,39 @@ int main(int argc, char **argv) {
+         FD_SET(sockets_open_stuff.sockets[s].number, &readSockSet);
+       }
+ 
+-      timeout.tv_sec = 0;
+-      timeout.tv_usec = 10000; // timeout after ten milliseconds
++      // Sleep until the next timed task is due instead of waking every 10 ms. With no
++      // client registered the only task (broadcasting_task) has nothing to do, so wait
++      // up to 1 s: a client registers with a control-port packet, which wakes select()
++      // anyway, and the overdue task then runs straight away. Packet timestamps don't
++      // depend on this timeout.
++      uint64_t now_t = get_time_now();
++      int64_t w = 50000000; // ns; at most the 50 ms broadcasting_task period
++      int any_client = 0;
++      int c;
++      for (c = 0; c < MAX_CLIENTS; c++)
++        if (client_is_in_use(c)) {
++          any_client = 1;
++          break;
++        }
++      if (any_client == 0) {
++        w = 1000000000;
++      } else {
++        int k;
++        for (k = 0; k < TIMED_TASKS; k++)
++          if (timed_tasks[k].trigger_time != 0) {
++            int64_t d = (int64_t)(timed_tasks[k].trigger_time - now_t);
++            if (d < w)
++              w = d < 0 ? 0 : d;
++          }
++      }
++      // Round up to whole microseconds: select() sleeps on CLOCK_MONOTONIC while
++      // get_time_now() is CLOCK_MONOTONIC_RAW, so don't wake a hair early.
++      timeout.tv_sec = w / 1000000000;
++      timeout.tv_usec = (w % 1000000000 + 999) / 1000;
++      if (timeout.tv_usec >= 1000000) {
++        timeout.tv_sec++;
++        timeout.tv_usec -= 1000000;
++      }
+       int retval = select(smax + 1, &readSockSet, NULL, NULL, &timeout);
+       uint64_t reception_time = get_time_now(); // use this if other methods fail
+       if (retval > 0) {
