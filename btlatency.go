@@ -35,9 +35,11 @@ import (
 //
 // Fresh mode: when a stream starts or resumes after a pause, its backlog can be up to
 // 186 ms, and at the steady pace (wait 10 s, then 200 frames/s) it took 20-40 s to drain.
-// So the first window then lasts only 2 s and, being short, keeps ~40 ms more than usual;
-// and while more than 2000 frames (45 ms) are pending, cuts are 20 frames (~0.45 ms).
-// The normal 10 s windows follow. btFresh = false restores the plain loop.
+// So on attach, and once the pipe has stayed empty for 500 ms (the sender paused), the
+// first window lasts only 2 s and, being short, keeps ~40 ms more than usual (~60 ms in
+// all); the normal 10 s windows follow. And while more than 2000 frames (45 ms) are
+// pending (only after a start or a stall, never in steady state), cuts are 20 frames
+// (~0.45 ms). btFresh = false restores the plain loop.
 //
 // The loop runs in deploy/btreg.c when installed (the same logic, line for line): on the
 // Zero W every clock read is a system call, and Go's runtime makes ~20 of them per tick.
@@ -67,13 +69,23 @@ const (
 )
 
 var (
-	btActive    sync.Map    // pipe id ("pipe:[ino]") -> struct{}
-	btHelperBad atomic.Bool // the helper failed right away: use the Go loop
+	btActive    sync.Map                 // pipe id ("pipe:[ino]") -> struct{}
+	btHelperBad atomic.Bool              // the helper failed right away: use the Go loop
+	btRescan    = make(chan struct{}, 1) // look for new streams now (see btKick)
 )
 
-// watchBTLatency looks for new streams whenever BlueALSA adds or removes a PCM, and every
-// 30 s as a fallback. Only those two signals: bluealsa-aplay opens a stream's pipe when its
-// PCM appears, and BlueALSA's other signals (volume, running) would only cost /proc scans.
+// btKick asks watchBTLatency to look for new streams over the next few seconds.
+func btKick() {
+	select {
+	case btRescan <- struct{}{}:
+	default:
+	}
+}
+
+// watchBTLatency looks for new streams whenever BlueALSA adds or removes a PCM, whenever a
+// stream ends (bluealsa-aplay may be restarting: it reopens the PCM without a signal of
+// its own), and every 30 s as a fallback. BlueALSA's other signals (volume, running) are
+// not subscribed to: they only cost wakeups and /proc scans, and a volume drag sends many.
 func watchBTLatency(conn *dbus.Conn) {
 	if err := conn.AddMatchSignal(dbus.WithMatchSender("org.bluealsa"),
 		dbus.WithMatchInterface(ifaceObjMgr)); err != nil {
@@ -81,7 +93,6 @@ func watchBTLatency(conn *dbus.Conn) {
 	}
 	sigs := make(chan *dbus.Signal, 16)
 	conn.Signal(sigs)
-	kick := make(chan struct{}, 1)
 	go func() {
 		for s := range sigs {
 			if s.Name != sigPCMAdded && s.Name != sigPCMGone {
@@ -94,10 +105,7 @@ func watchBTLatency(conn *dbus.Conn) {
 					prefer44k(conn, p, props)
 				}
 			}
-			select {
-			case kick <- struct{}{}:
-			default:
-			}
+			btKick()
 		}
 	}()
 	tick := time.NewTicker(30 * time.Second)
@@ -105,7 +113,7 @@ func watchBTLatency(conn *dbus.Conn) {
 		findBTPipes(conn)
 		select {
 		case <-tick.C:
-		case <-kick:
+		case <-btRescan:
 			// bluealsa-aplay opens the stream's pipe shortly after the signal.
 			for _, d := range []time.Duration{300, 700, 1000, 2000} {
 				time.Sleep(d * time.Millisecond)
@@ -139,7 +147,8 @@ func startRegulator(path, id string, rate int) {
 	if _, err := os.Stat(btHelper); err == nil && !btHelperBad.Load() {
 		cmd := exec.Command(btHelper, path, id, strconv.Itoa(rate))
 		cmd.Stderr = os.Stderr
-		if err := cmd.Start(); err == nil {
+		err := cmd.Start()
+		if err == nil {
 			go func() {
 				start := time.Now()
 				if err := cmd.Wait(); err != nil {
@@ -149,10 +158,14 @@ func startRegulator(path, id string, rate int) {
 					}
 				}
 				btActive.Delete(id)
+				if time.Since(start) >= time.Second { // it ran: bluealsa-aplay may be restarting
+					btKick()
+				}
 			}()
 			return
 		}
 		log.Printf("bt latency: %s: %v", btHelper, err)
+		btHelperBad.Store(true)
 	}
 	go regulate(path, id, rate, btFresh)
 }
@@ -236,6 +249,7 @@ func regulate(path, id string, rate int, freshMode bool) {
 	if err != nil {
 		return
 	}
+	defer btKick() // on the way out: bluealsa-aplay may be restarting
 	defer syscall.Close(fd)
 	buf := make([]byte, 64*1024)
 	if size, e := fcntl(fd, fGetPipeSz, 0); e == 0 && size != btPipeBytes {
@@ -277,7 +291,8 @@ func regulate(path, id string, rate int, freshMode bool) {
 		}
 		floor = min(floor, q)
 		win++
-		if idle++; q > 0 { // consecutive empty ticks
+		idle++ // consecutive empty ticks
+		if q > 0 {
 			idle = 0
 		}
 		if freshMode && idle >= btIdleTicks { // paused: measure afresh on resume

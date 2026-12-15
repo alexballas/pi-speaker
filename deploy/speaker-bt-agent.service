@@ -9,6 +9,8 @@ After=bluetooth.service
 
 [Service]
 ExecStart=/usr/local/bin/speakerd bt-agent
+# Ask senders that chose 48 kHz to switch to 44.1 kHz (no resampling); 0 turns it off.
+Environment=SPEAKER_BT_PREFER_44K=1
 Restart=on-failure
 RestartSec=3
 
