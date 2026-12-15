@@ -1,0 +1,111 @@
+diff --git a/audio_alsa.c b/audio_alsa.c
+index f843fde..3bbf1e8 100644
+--- a/audio_alsa.c
++++ b/audio_alsa.c
+@@ -135,6 +135,7 @@ pthread_mutex_t alsa_mutex = PTHREAD_MUTEX_INITIALIZER;
+ pthread_mutex_t alsa_mixer_mutex = PTHREAD_MUTEX_INITIALIZER;
+ 
+ pthread_t alsa_buffer_monitor_thread;
++static int alsa_buffer_monitor_started = 0; // only cancel/join the thread if it was created
+ 
+ // for deciding when to activate mute
+ // there are two sources of requests to mute -- the backend itself, e.g. when it
+@@ -1499,10 +1500,21 @@ static int init(int argc, char **argv) {
+   // length of the queue
+   // if the queue gets too short, stuff it with silence
+ 
+-  return named_pthread_create_with_priority(&alsa_buffer_monitor_thread, 4,
+-                                            &alsa_buffer_monitor_thread_code, NULL, "alsa_buf_mon");
+-
+-  return 0;
++  // The thread does nothing until keep_dac_busy is set, which (without the D-Bus interface)
++  // only the config parse above or disable_standby_mode = "auto" can do. With standby
++  // allowed, don't start it: it would just poll every 10 ms for the life of the process.
++#ifndef CONFIG_DBUS_INTERFACE
++  if ((config.disable_standby_mode == disable_standby_off) && (config.keep_dac_busy == 0)) {
++    debug(2, "alsa: disable_standby_mode is off -- buffer monitor thread not started.");
++    return 0;
++  }
++#endif
++  int ret = named_pthread_create_with_priority(&alsa_buffer_monitor_thread, 4,
++                                               &alsa_buffer_monitor_thread_code, NULL,
++                                               "alsa_buf_mon");
++  if (ret == 0)
++    alsa_buffer_monitor_started = 1;
++  return ret;
+ }
+ 
+ static int check_configuration(unsigned int channels, unsigned int rate, unsigned int format) {
+@@ -1629,11 +1641,14 @@ static void deinit(void) {
+     debug(3, "alsa: output device already closed.");
+   }
+   pthread_cleanup_pop(1); // release the mutex
+-  debug(2, "Cancel buffer monitor thread.");
+-  pthread_cancel(alsa_buffer_monitor_thread);
+-  debug(2, "Join buffer monitor thread.");
+-  pthread_join(alsa_buffer_monitor_thread, NULL);
+-  debug(2, "Joined buffer monitor thread.");
++  if (alsa_buffer_monitor_started) {
++    debug(2, "Cancel buffer monitor thread.");
++    pthread_cancel(alsa_buffer_monitor_thread);
++    debug(2, "Join buffer monitor thread.");
++    pthread_join(alsa_buffer_monitor_thread, NULL);
++    debug(2, "Joined buffer monitor thread.");
++    alsa_buffer_monitor_started = 0;
++  }
+   pthread_setcancelstate(oldState, NULL);
+   if (hw_alsa_out_dev != NULL)
+     free(hw_alsa_out_dev);
+diff --git a/utilities/exit.c b/utilities/exit.c
+index 314f133..7cb1503 100644
+--- a/utilities/exit.c
++++ b/utilities/exit.c
+@@ -32,8 +32,10 @@ SOFTWARE.
+ // the thread will take care of terminating the program cleanly.
+ // pass in EXIT_SUCCESS or EXIT_FAILURE in the request.
+ 
++#include <errno.h>
+ #include <pthread.h>
+-#include <signal.h> // for sig_atomic_t
++#include <semaphore.h> // exit_manager blocks on this instead of polling
++#include <signal.h>    // for sig_atomic_t
+ #include <stdlib.h> // for EXIT_SUCCESS
+ #include <string.h> // for memset
+ #include <unistd.h> // for usleep
+@@ -45,17 +47,14 @@ volatile sig_atomic_t exit_request_flag = 0;
+ volatile sig_atomic_t exit_status = EXIT_SUCCESS;
+ 
+ pthread_t exit_manager_thread;
++static sem_t exit_sem; // posted by exit_request(); sem_post is async-signal-safe
+ 
+ void *exit_manager(__attribute__((unused)) void *arg) {
++  // Sleep until exit_request() posts, instead of waking every 10 ms to poll the flag.
++  // Retry on EINTR; fall back to the old 10 ms poll only if sem_wait itself fails.
+   while (exit_request_flag == 0) {
+-    uint64_t last = get_absolute_time_in_ns();
+-    usleep(10000);
+-    if (exit_request_flag == 0) {
+-      uint64_t now = get_absolute_time_in_ns();
+-      if ((now - last) > (uint64_t)100000000) {
+-        debug(2, "heartbeat: slept %.1f ms instead of 10.0.", (now - last) * 1E-6);
+-      }
+-    }
++    if (sem_wait(&exit_sem) != 0 && errno != EINTR)
++      usleep(10000);
+   }
+   exit(exit_status);
+   return NULL;
+@@ -63,10 +62,12 @@ void *exit_manager(__attribute__((unused)) void *arg) {
+ 
+ void exit_init() {
+   memset(&exit_manager_thread, 0, sizeof(pthread_t));
++  sem_init(&exit_sem, 0, 0);
+   named_pthread_create(&exit_manager_thread, NULL, &exit_manager, NULL, "exit_manager");
+ }
+ 
+ void exit_request(const int exit_status_requested) {
+   exit_status = exit_status_requested; // EXIT_SUCCESS or EXIT_FAILURE
+   exit_request_flag = 1;               // ask for exit
++  sem_post(&exit_sem);                 // wake exit_manager (async-signal-safe)
+ }
+\ No newline at end of file
