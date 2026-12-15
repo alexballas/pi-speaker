@@ -60,6 +60,10 @@ fi
 
 install -m 0755 speakerd /usr/local/bin/speakerd
 install -m 0755 mpd /usr/local/bin/mpd
+# The Bluetooth latency regulator's per-stream loop, in C (speakerd falls back to its own).
+install -d /usr/local/lib/speaker
+if command -v cc >/dev/null; then cc -O2 -o btreg btreg.c || echo "btreg: build failed" >&2; fi
+[ ! -f btreg ] || install -m 0755 btreg /usr/local/lib/speaker/btreg
 # A mask (symlink to /dev/null) left by older versions would swallow our mpd.socket.
 [ -L /etc/systemd/system/mpd.socket ] && rm -f /etc/systemd/system/mpd.socket
 install -m 0644 speakerd.socket speakerd.service speaker-bt-agent.service speaker-bt-start.service \

@@ -1,3 +1,4 @@
 # Built artifacts (see README: Build)
 deploy/speakerd
 deploy/mpd
+deploy/btreg
