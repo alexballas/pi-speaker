@@ -53,11 +53,14 @@ flowchart LR
 |---|---|
 | Board | Raspberry Pi Zero W (tuned for it; `speakerd` is built for ARMv6) |
 | OS | Raspberry Pi OS Lite, Debian 13 "trixie" |
-| Network | Wi-Fi managed by `systemd-networkd` + `wpa_supplicant@wlan0` (the receivers wait for `wlan0` with `systemd-networkd-wait-online`) |
+| Network | Wi-Fi managed by `systemd-networkd` + `wpa_supplicant@wlan0`, set up by `deploy/os-setup.sh` (the receivers wait for `wlan0` with `systemd-networkd-wait-online`) |
 | Audio | A USB sound card, or a supported I2S DAC (HiFiBerry, IQaudIO, JustBoom, Allo Boss, MAX98357A, Google Voice HAT) |
 | To build | A Linux PC with Go ≥ 1.24; for MPD also clang, lld (fetched by the script), llvm-ar/nm/ranlib, meson, ninja, make, rsync, gpg. The Pi needs the header packages listed at the top of `build-mpd.sh` |
 
 ## Install
+
+These steps go on top of a Pi that already runs the base OS set up by `deploy/os-setup.sh`;
+for a new card start with [Replicate from scratch](#replicate-from-scratch).
 
 1. **AirPlay 2 base** (on the Pi, once). Builds nqptp and shairport-sync from source, at
    pinned commits with the small patches in `patches/` (copy that directory along):
@@ -97,6 +100,50 @@ flowchart LR
    ```
 
 Then open `http://raspberrypi.local/`.
+
+## Replicate from scratch
+
+Everything this speaker runs is reproduced by the scripts in this repository, in this order:
+
+1. **Flash** Raspberry Pi OS Lite (32-bit), Debian 13 "trixie", with Raspberry Pi Imager.
+   In its settings set the hostname, your user and an SSH key, the Wi-Fi network and its
+   country, and the time zone and keyboard. Boot it once and log in over SSH.
+2. **Base OS** (on the Pi): Wi-Fi through systemd-networkd + wpa_supplicant instead of
+   NetworkManager (it takes over the network NetworkManager is connected to; WPA2-Personal,
+   hidden networks too), DNS as a static `/etc/resolv.conf`, config.txt and cmdline.txt for a
+   headless speaker, the Wi-Fi driver loaded early, unused units masked, cloud-init removed.
+   wpa_supplicant checks the new configuration before NetworkManager is turned off, and on
+   the first boot after the switch a watchdog brings NetworkManager back (and reboots) if
+   wlan0 has no address within 3 minutes. Then reboot:
+
+   ```sh
+   scp deploy/os-setup.sh user@raspberrypi.local:
+   ssh user@raspberrypi.local sudo ./os-setup.sh   # or --ssid NAME --psk PASS [--hidden] [--country CC]
+   ssh user@raspberrypi.local sudo reboot
+   ```
+
+   `sudo ./os-setup.sh --check` lists what it would change and changes nothing;
+   `--undo` gives Wi-Fi back to NetworkManager.
+3. **AirPlay 2**: `pi-build.sh` with `patches/` (see [Install](#install), step 1).
+4. **Build** `deploy/speakerd` and `deploy/mpd` on the PC, then **deploy** with
+   `install.sh` (Install, steps 2-3).
+5. **Boot tuning**: `boot-tune.sh` (Install, step 4), then reboot.
+6. Open `http://raspberrypi.local/` and choose the output card.
+
+What a fresh install does not bring back, because it belongs to one device: Bluetooth
+pairings (`/var/lib/bluetooth`), SSH host keys, the Wi-Fi password, `/etc/speaker/speaker.conf`
+(the web UI writes it) and the saved mixer volume (`/var/lib/alsa/asound.state`). Copy those
+across if you want the same identity. Packages also move on: apt installs the current
+versions of upmpdcli, BlueALSA and the kernel, while shairport-sync, nqptp, MPD and FFmpeg
+are pinned.
+
+For an exact copy of a working card, image it from the PC (card in a reader, `/dev/sdX` as
+listed by `lsblk`):
+
+```sh
+sudo dd if=/dev/sdX bs=4M status=progress | zstd -T0 > pi-speaker.img.zst   # back up
+zstd -dc pi-speaker.img.zst | sudo dd of=/dev/sdX bs=4M status=progress       # restore
+```
 
 ## Configuration
 
@@ -341,7 +388,7 @@ dropout soak) and `tools/bench/compare.py BEFORE AFTER` prints the table.
 | `btcodec.go` | Optionally asks 48 kHz SBC senders for 44.1 kHz (off by default) |
 | `build-mpd.sh` | Cross-compiles the minimal MPD with a static, audio-only FFmpeg |
 | `pi-build.sh`, `patches/` | Builds nqptp and shairport-sync (AirPlay 2) on the Pi, pinned and patched |
-| `deploy/` | `install.sh`, `boot-tune.sh`, systemd units and drop-ins, MPD binary target |
+| `deploy/` | `os-setup.sh` (base OS), `install.sh`, `boot-tune.sh`, systemd units and drop-ins, MPD binary target |
 | `tools/` | `latency-meter.py` (end-to-end Bluetooth latency), `bench/` (before/after benchmark) |
 | `docs/stack.html` | Illustrated overview of the stack |
 
