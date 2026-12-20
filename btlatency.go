@@ -45,7 +45,7 @@ import (
 // Zero W every clock read is a system call, and Go's runtime makes ~20 of them per tick.
 const (
 	btPipeBytes   = 32768 // capacity: 186 ms at 44.1 kHz S16 stereo
-	btFloorFrames = 960   // floor to keep when the rate is unknown (~20 ms)
+	btFloorFrames = 1920  // floor to keep when the rate is unknown (~40 ms)
 	btTick        = 50 * time.Millisecond
 	btWindow      = 200  // ticks per floor measurement (10 s)
 	btStepFrames  = 10   // most frames discarded per tick (200 frames/s)
@@ -209,12 +209,12 @@ func isBTSink(p map[string]dbus.Variant) bool {
 	return t == "A2DP-sink" && m == "source"
 }
 
-// btFloor is the floor in frames: 20 ms at the stream's rate.
+// btFloor is the floor in frames: 40 ms at the stream's rate.
 func btFloor(rate int) int {
 	if rate < 8000 || rate > 192000 {
 		return btFloorFrames
 	}
-	return rate * 20 / 1000
+	return rate * 40 / 1000
 }
 
 func fcntl(fd int, cmd, arg uintptr) (uintptr, syscall.Errno) {

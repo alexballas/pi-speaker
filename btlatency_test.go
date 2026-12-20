@@ -34,7 +34,7 @@ func TestSBC44k(t *testing.T) {
 }
 
 func TestBTFloor(t *testing.T) {
-	for rate, want := range map[int]int{48000: 960, 44100: 882, 0: 960, -1: 960, 1 << 30: 960} {
+	for rate, want := range map[int]int{48000: 1920, 44100: 1764, 0: 1920, -1: 1920, 1 << 30: 1920} {
 		if got := btFloor(rate); got != want {
 			t.Errorf("btFloor(%d) = %d, want %d", rate, got, want)
 		}

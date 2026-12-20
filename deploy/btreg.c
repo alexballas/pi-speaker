@@ -31,7 +31,7 @@
 
 enum {
 	btPipeBytes   = 32768, /* capacity: 186 ms at 44.1 kHz S16 stereo */
-	btFloorFrames = 960,   /* floor to keep when the rate is unknown (~20 ms) */
+	btFloorFrames = 1920,  /* floor to keep when the rate is unknown (~40 ms) */
 	btTickMs      = 50,
 	btWindow      = 200, /* ticks per floor measurement (10 s) */
 	btStepFrames  = 10,  /* most frames discarded per tick (200 frames/s) */
@@ -63,7 +63,7 @@ static int min(int a, int b) { return a < b ? a : b; }
 
 /* The floor: 20 ms at the stream's rate (960 frames at 48 kHz, 882 at 44.1 kHz). */
 static int floor_frames(int rate) {
-	return rate >= 8000 && rate <= 192000 ? rate * 20 / 1000 : btFloorFrames;
+	return rate >= 8000 && rate <= 192000 ? rate * 40 / 1000 : btFloorFrames;
 }
 
 static int same_pipe(const char *path, const char *id) {
