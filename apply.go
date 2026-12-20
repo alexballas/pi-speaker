@@ -129,7 +129,7 @@ func writeIfChanged(path, content string, mode os.FileMode) (bool, error) {
 
 // asoundConf routes "default" through dmix so AirPlay, UPnP and Bluetooth can share the card,
 // with a software volume control in front when the card has no hardware one.
-// The buffer (2352 frames, 53 ms: 8 periods) trades ~27 ms of latency for fewer dropouts; every client must
+// The small buffer (1176 frames, 27 ms) keeps Bluetooth latency low; every client must
 // keep up with it (bluealsa-aplay runs with real-time priority for that reason).
 // 294 = 147 x 2 and 44100/48000 = 147/160, so a 48 kHz client gets exactly 320-frame
 // periods from ALSA's rate plugin instead of a rounded, drifting ratio.
@@ -148,7 +148,7 @@ func asoundConf(c Config) string {
 		rate 44100
 		channels 2
 		period_size 294
-		buffer_size 2352
+		buffer_size 1176
 	}
 	bindings { 0 0 1 1 }
 }
