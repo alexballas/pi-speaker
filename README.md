@@ -257,7 +257,7 @@ radio, and it varies by connection.
 | Stream start | `bluealsa-aplay` patched (`patches/bluealsa-aplay-prebuffer.patch`, built by `pi-build-aplay.sh` into `/usr/local/bin`) to collect ~85 ms in the pipe before its first write (100 ms asked, capped at half the pipe; a sound shorter than that plays after 250 ms) | ALSA starts playing once the mixer's 27 ms buffer is full, and at that moment that is the whole reserve: the next gap between the sender's clumps ran it dry, again and again until the stalls had built a backlog. Ten starts from a PipeWire laptop: 7 underran with Debian's player (35 underruns), none with the patch. The first sound comes ~70–110 ms later; the regulator then trims the pipe to the same level as before. |
 | Shared mixer (`dmix`) | 1176-frame buffer (27 ms), 294-frame period | 294 = 147 × 2 and 44100/48000 = 147/160, so a 48 kHz stream gets exact 320-frame periods through ALSA's rate converter instead of a rounded, drifting ratio. |
 | Scheduling | Real-time priority for `bluealsa-aplay` and BlueALSA's IO threads | Debian's `bluealsa` unit forbids real-time scheduling; the drop-in re-allows it. |
-| Sample rate | `--a2dp-force-audio-cd` | Asks senders for 44.1 kHz so nothing is resampled. Senders that start the connection (a PipeWire laptop) still pick 48 kHz, which the settings above handle. `speakerd bt-agent` can ask such senders to switch (`btcodec.go`, through BlueALSA's SelectCodec with the same bitpool; a ~1 s gap at the start): that removes ALSA's linear resampler and measured ~8 points less CPU while streaming, but from a PipeWire laptop ~20 ms *more* end-to-end latency (the laptop resamples and buffers instead), and BlueALSA 4.3.1 often refuses the request right after a connection ("SEP codec not available"). So it is off; `Environment=SPEAKER_BT_PREFER_44K=1` in speaker-bt-agent.service turns it on. |
+| Sample rate | `--a2dp-force-audio-cd` | Asks senders for 44.1 kHz so nothing is resampled. Senders that start the connection (a PipeWire laptop) still pick 48 kHz, which the settings above handle. `speakerd bt-agent` asks such senders to switch (`btcodec.go`, through BlueALSA's SelectCodec with the same bitpool; a ~1 s gap at the start): that removes ALSA's linear resampler and measured ~8 points less CPU while streaming, but from a PipeWire laptop ~20 ms *more* end-to-end latency (the laptop resamples and buffers instead), and BlueALSA 4.3.1 often refuses the request right after a connection ("SEP codec not available"); the stream then stays at 48 kHz. It is on by default: speaker-bt-agent.service sets `Environment=SPEAKER_BT_PREFER_44K=1`, to keep 48 kHz streams off the 44.1 kHz mixer. Set it to `0` there to turn it off. |
 
 What is left is set by the radio: packets arrive 2–3 at a time with spreads of 45–69 ms
 (measured with `btmon`), and the Zero W's Wi-Fi and Bluetooth share one chip. Expect an
@@ -365,7 +365,7 @@ PipeWire laptop (USB card, all receivers on):
 | | Before | After |
 |---|---|---|
 | CPU, idle | 12.8% | **6.6%** |
-| CPU, Bluetooth playing (48 kHz sender) | 40.2% | **35.2%** (26.9% with the optional 44.1 kHz switch) |
+| CPU, Bluetooth playing (48 kHz sender) | 40.2% | **35.2%** (26.9% when the sender accepts the 44.1 kHz switch) |
 | CPU, DLNA 16/44.1 FLAC | 36.9% | **19.2%** |
 | CPU, DLNA 24/96 FLAC | 38.6% | **31.0%** |
 | Context switches/s, idle | 1185 | **493** |
@@ -395,7 +395,7 @@ dropout soak) and `tools/bench/compare.py BEFORE AFTER` prints the table.
 | `bt.go`, `btcache.go` | Bluetooth pairing agent and adapter settings; cached Bluetooth status for the web UI |
 | `btlatency.go`, `deploy/btreg.c` | Bluetooth stream latency regulator and its C helper |
 | `btvol.go`, `alsactl.go`, `alsatlv.go`, `volctl.go` | Bluetooth volume sync; ALSA control ioctls and alsa-lib's dB mapping; volume event cache |
-| `btcodec.go` | Optionally asks 48 kHz SBC senders for 44.1 kHz (off by default) |
+| `btcodec.go` | Asks 48 kHz SBC senders for 44.1 kHz (on by default, set in speaker-bt-agent.service) |
 | `build-mpd.sh` | Cross-compiles the minimal MPD with a static, audio-only FFmpeg |
 | `pi-build.sh`, `patches/` | Builds nqptp and shairport-sync (AirPlay 2) on the Pi, pinned and patched |
 | `pi-build-aplay.sh` | Builds the patched `bluealsa-aplay` (pre-buffer at stream start) on the Pi |
