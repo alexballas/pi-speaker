@@ -73,6 +73,14 @@ for a new card start with [Replicate from scratch](#replicate-from-scratch).
    Running it again is safe: it resets both source trees to the pinned commits and applies
    the patches again.
 
+   The patched Bluetooth player is a separate, short build (~2 min; see
+   [Bluetooth latency](#bluetooth-latency)). Without it `install.sh` uses Debian's player:
+
+   ```sh
+   scp -r pi-build-aplay.sh patches user@raspberrypi.local:
+   ssh user@raspberrypi.local sh pi-build-aplay.sh
+   ```
+
 2. **Build** (on the PC):
 
    ```sh
@@ -124,7 +132,8 @@ Everything this speaker runs is reproduced by the scripts in this repository, in
 
    `sudo ./os-setup.sh --check` lists what it would change and changes nothing;
    `--undo` gives Wi-Fi back to NetworkManager.
-3. **AirPlay 2**: `pi-build.sh` with `patches/` (see [Install](#install), step 1).
+3. **AirPlay 2**: `pi-build.sh` with `patches/`, and the patched Bluetooth player:
+   `pi-build-aplay.sh` (see [Install](#install), step 1).
 4. **Build** `deploy/speakerd` and `deploy/mpd` on the PC, then **deploy** with
    `install.sh` (Install, steps 2-3).
 5. **Boot tuning**: `boot-tune.sh` (Install, step 4), then reboot.
@@ -245,6 +254,7 @@ radio, and it varies by connection.
 | Stage | Setting | Why |
 |---|---|---|
 | Stream pipe (BlueALSA → bluealsa-aplay) | Regulated by `speakerd bt-agent` (`btlatency.go`); the per-stream 50 ms loop runs in a small C helper, `/usr/local/lib/speaker/btreg` (`deploy/btreg.c`) | Senders deliver audio in clumps (gaps up to ~60 ms), and the backlog that forms when a stream starts never drains by itself. The regulator gives the pipe room for 186 ms but holds its lowest fill over each 10 s near 20 ms (882 frames at 44.1 kHz, 960 at 48 kHz), discarding the excess 10 frames (~0.2 ms) at a time, which is inaudible. After a start or a pause the first window is only 2 s (keeping ~60 ms), and it cuts 20 frames at a time while more than 45 ms is pending, so a backlog clears in ~10–20 s instead of 20–40 s. It also absorbs a sender whose clock runs fast. The helper exists because Go's runtime made ~20 clock system calls per tick on this board: the agent went from 2.4% CPU while streaming to 0.7% with the helper (speakerd falls back to its own identical loop without it). |
+| Stream start | `bluealsa-aplay` patched (`patches/bluealsa-aplay-prebuffer.patch`, built by `pi-build-aplay.sh` into `/usr/local/bin`) to collect ~85 ms in the pipe before its first write (100 ms asked, capped at half the pipe; a sound shorter than that plays after 250 ms) | ALSA starts playing once the mixer's 27 ms buffer is full, and at that moment that is the whole reserve: the next gap between the sender's clumps ran it dry, again and again until the stalls had built a backlog. Ten starts from a PipeWire laptop: 7 underran with Debian's player (35 underruns), none with the patch. The first sound comes ~70–110 ms later; the regulator then trims the pipe to the same level as before. |
 | Shared mixer (`dmix`) | 1176-frame buffer (27 ms), 294-frame period | 294 = 147 × 2 and 44100/48000 = 147/160, so a 48 kHz stream gets exact 320-frame periods through ALSA's rate converter instead of a rounded, drifting ratio. |
 | Scheduling | Real-time priority for `bluealsa-aplay` and BlueALSA's IO threads | Debian's `bluealsa` unit forbids real-time scheduling; the drop-in re-allows it. |
 | Sample rate | `--a2dp-force-audio-cd` | Asks senders for 44.1 kHz so nothing is resampled. Senders that start the connection (a PipeWire laptop) still pick 48 kHz, which the settings above handle. `speakerd bt-agent` can ask such senders to switch (`btcodec.go`, through BlueALSA's SelectCodec with the same bitpool; a ~1 s gap at the start): that removes ALSA's linear resampler and measured ~8 points less CPU while streaming, but from a PipeWire laptop ~20 ms *more* end-to-end latency (the laptop resamples and buffers instead), and BlueALSA 4.3.1 often refuses the request right after a connection ("SEP codec not available"). So it is off; `Environment=SPEAKER_BT_PREFER_44K=1` in speaker-bt-agent.service turns it on. |
@@ -388,6 +398,7 @@ dropout soak) and `tools/bench/compare.py BEFORE AFTER` prints the table.
 | `btcodec.go` | Optionally asks 48 kHz SBC senders for 44.1 kHz (off by default) |
 | `build-mpd.sh` | Cross-compiles the minimal MPD with a static, audio-only FFmpeg |
 | `pi-build.sh`, `patches/` | Builds nqptp and shairport-sync (AirPlay 2) on the Pi, pinned and patched |
+| `pi-build-aplay.sh` | Builds the patched `bluealsa-aplay` (pre-buffer at stream start) on the Pi |
 | `deploy/` | `os-setup.sh` (base OS), `install.sh`, `boot-tune.sh`, systemd units and drop-ins, MPD binary target |
 | `tools/` | `latency-meter.py` (end-to-end Bluetooth latency), `bench/` (before/after benchmark) |
 | `docs/stack.html` | Illustrated overview of the stack |

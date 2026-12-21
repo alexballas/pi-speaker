@@ -64,6 +64,9 @@ install -m 0755 mpd /usr/local/bin/mpd
 install -d /usr/local/lib/speaker
 if command -v cc >/dev/null; then cc -O2 -o btreg btreg.c || echo "btreg: build failed" >&2; fi
 [ ! -f btreg ] || install -m 0755 btreg /usr/local/lib/speaker/btreg
+# The bluealsa-aplay drop-in runs /usr/local/bin/bluealsa-aplay, the patched build from
+# pi-build-aplay.sh. Without that build, Debian's player under the same name.
+[ -e /usr/local/bin/bluealsa-aplay ] || ln -sf /usr/bin/bluealsa-aplay /usr/local/bin/bluealsa-aplay
 # A mask (symlink to /dev/null) left by older versions would swallow our mpd.socket.
 [ -L /etc/systemd/system/mpd.socket ] && rm -f /etc/systemd/system/mpd.socket
 install -m 0644 speakerd.socket speakerd.service speaker-bt-agent.service speaker-bt-start.service \
