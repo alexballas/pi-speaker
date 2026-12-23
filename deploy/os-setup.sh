@@ -19,6 +19,8 @@
 # - config.txt (top section): no onboard audio, no camera/display auto-detection, no
 #   initramfs, no GPU (KMS) driver, no splash, no boot delay. cmdline.txt: quiet boot.
 # - Loads the Wi-Fi driver early (modules-load.d) instead of waiting for udev coldplug.
+# - Turns Wi-Fi power saving off whenever wlan0 appears (a udev rule): the radio is shared
+#   with Bluetooth, and a speaker has no battery to save.
 # - Masks and disables what a headless speaker does not use: console/keyboard setup,
 #   EEPROM updates (the Zero W has none), binfmt, the netplan generator, the apt/man-db/
 #   e2scrub timers, udisks2, systemd-networkd-wait-online (the receivers wait for wlan0
@@ -44,7 +46,7 @@ done
 # Paths can be overridden (for testing against copies).
 CFG=${CFG:-/boot/firmware/config.txt} CMD=${CMD:-/boot/firmware/cmdline.txt}
 WPA=${WPA:-/etc/wpa_supplicant/wpa_supplicant-wlan0.conf} NET=${NET:-/etc/systemd/network/25-wlan0.network}
-RESOLV=${RESOLV:-/etc/resolv.conf}
+RESOLV=${RESOLV:-/etc/resolv.conf} PSRULE=${PSRULE:-/etc/udev/rules.d/70-wifi-powersave.rules}
 MASK="console-setup.service keyboard-setup.service rpi-eeprom-update.service systemd-binfmt.service proc-sys-fs-binfmt_misc.automount"
 OFF="apt-daily.timer apt-daily-upgrade.timer man-db.timer e2scrub_all.timer udisks2.service systemd-networkd-wait-online.service"
 GUARD=/etc/systemd/system/speaker-net-guard.service ARMED=/var/lib/speaker/net-guard-armed
@@ -63,7 +65,7 @@ if [ $UNDO = 1 ]; then
 	systemctl disable wpa_supplicant@wlan0.service systemd-networkd.service systemd-networkd.socket 2>/dev/null || true
 	for u in $MASK; do systemctl unmask "$u" 2>/dev/null || true; done
 	for u in $OFF; do systemctl enable "$u" 2>/dev/null || true; done
-	rm -f /etc/modules-load.d/brcmfmac.conf /etc/systemd/system-generators/netplan
+	rm -f "$PSRULE" /etc/modules-load.d/brcmfmac.conf /etc/systemd/system-generators/netplan
 	echo "NetworkManager is back on the next boot. config.txt/cmdline.txt, resolv.conf and the"
 	echo "cloud-init purge are not undone. Reboot to apply."
 	exit 0
@@ -192,6 +194,12 @@ GUARD
 	systemctl enable speaker-net-guard.service >/dev/null 2>&1
 	echo "  watchdog armed for the first boot (speaker-net-guard.service)"
 fi
+
+want='# Installed by os-setup.sh: Wi-Fi power saving off (the radio is shared with Bluetooth).
+ACTION=="add", SUBSYSTEM=="net", KERNEL=="wlan0", RUN+="/usr/sbin/iw dev wlan0 set power_save off"'
+if [ "$(cat "$PSRULE" 2>/dev/null)" = "$want" ]; then ok "Wi-Fi power saving off"
+elif [ $CHECK = 1 ]; then todo "turn Wi-Fi power saving off ($PSRULE)"
+else printf '%s\n' "$want" > "$PSRULE"; echo "  Wi-Fi power saving off from the next boot"; fi
 
 echo "== config.txt / cmdline.txt"
 # topcfg KEY VALUE: KEY=VALUE for every board. Already there if it is in the top section
