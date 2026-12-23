@@ -5,7 +5,7 @@
 # FFmpeg is built here too, static and audio-only: Debian's shared one drags ~140 libraries
 # (x264, x265, aom, rsvg, X11, bluray...) into MPD, about 1 s of relocations per start.
 #
-#   ./build-mpd.sh user@raspberrypi.local [workdir]     -> deploy/mpd
+#   ./build-mpd.sh user@raspberrypi.local [workdir]     -> deploy/mpd, deploy/av/
 #
 # The Pi needs these headers once (they define the sysroot ABI):
 #   sudo apt-get install libfmt-dev libcurl4-gnutls-dev libsystemd-dev libasound2-dev libsoxr-dev \
@@ -154,3 +154,29 @@ if readelf -d "$HERE/deploy/mpd" | grep -E 'NEEDED.*lib(av|sw|postproc)'; then
 	echo "MPD links a shared FFmpeg" >&2; exit 1
 fi
 echo "Built $HERE/deploy/mpd"
+
+# 5. The same FFmpeg as shared libraries for shairport-sync, which loads them through its unit
+# (install.sh). It only decodes AAC, ALAC and PCM, but Debian's libavcodec.so.61 brings in
+# ~100 more libraries: at boot, reading them all kept AirPlay from answering for ~5 s after
+# the network was up. Same version, so the same ABI; its AAC and ALAC output is bit-identical.
+rm -rf "$W/avbuild" "$W/avout" "$HERE/deploy/av"
+mkdir -p "$W/avbuild" "$HERE/deploy/av"
+cd "$W/avbuild"
+"$W/src/ffmpeg-$FV/configure" --prefix=/av --enable-cross-compile --arch=arm --cpu=arm1176jzf-s \
+	--target-os=linux --cc=clang --cxx=clang++ --host-cc=clang --ar=llvm-ar --nm=llvm-nm \
+	--ranlib=llvm-ranlib --strip=llvm-strip \
+	--extra-cflags="$SF" --extra-ldflags="$SF --ld-path=$LLD" \
+	--disable-static --enable-shared --enable-pic --enable-pthreads --disable-debug \
+	--disable-programs --disable-doc --disable-network --disable-autodetect --disable-everything \
+	--disable-avdevice --disable-avfilter --disable-avformat --disable-swscale --disable-postproc \
+	--enable-decoder=aac,alac,pcm_s16be
+for d in 'HAVE_ARMV6T2_EXTERNAL 0' 'HAVE_NEON_EXTERNAL 0' 'HAVE_NEON_INLINE 0' \
+	'CONFIG_AAC_DECODER 1' 'CONFIG_ALAC_DECODER 1' 'CONFIG_PCM_S16BE_DECODER 1'; do
+	grep -qh "^#define $d\$" config.h config_components.h || { echo "FFmpeg config lacks '$d'" >&2; exit 1; }
+done
+make -j"$(nproc)"
+make install DESTDIR="$W/avout" >/dev/null
+for l in libavcodec.so.61 libavutil.so.59 libswresample.so.5; do
+	llvm-strip --strip-unneeded -o "$HERE/deploy/av/$l" "$W/avout/av/lib/$l"
+done
+echo "Built $HERE/deploy/av"

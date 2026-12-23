@@ -60,6 +60,13 @@ fi
 
 install -m 0755 speakerd /usr/local/bin/speakerd
 install -m 0755 mpd /usr/local/bin/mpd
+# Audio-only FFmpeg libraries for shairport-sync instead of Debian's (see build-mpd.sh).
+if [ -d av ]; then
+	install -d /usr/local/lib/speaker-av /etc/systemd/system/shairport-sync.service.d
+	install -m 0644 av/*.so.* /usr/local/lib/speaker-av/
+	printf '[Service]\nEnvironment=LD_LIBRARY_PATH=/usr/local/lib/speaker-av\n' \
+		> /etc/systemd/system/shairport-sync.service.d/speaker-av.conf
+fi
 install -m 0755 speaker-bt /usr/local/bin/speaker-bt
 # Earlier versions received Bluetooth with BlueALSA, a regulator and an agent in speakerd.
 # speaker-bt does all of it, and two receivers must not both register with BlueZ. The
@@ -102,8 +109,8 @@ rm -f /etc/modules-load.d/speaker-bluetooth.conf
 # A web UI still running the old binary would apply settings with the old code; the socket
 # starts the new one on the next request.
 systemctl stop speakerd.service 2>/dev/null || true
-# Pick up new binaries (interrupts Bluetooth playback for a moment).
-systemctl try-restart speaker-bt.service mpd.service
+# Pick up new binaries (interrupts playback for a moment).
+systemctl try-restart speaker-bt.service mpd.service shairport-sync.service
 systemctl enable --now speakerd.socket
 /usr/local/bin/speakerd apply
 echo "Done. Web UI: http://$(hostname).local/"

@@ -1,6 +1,7 @@
 # Built artifacts (see README: Build)
 deploy/speakerd
 deploy/mpd
+deploy/av/
 deploy/speaker-bt
 __pycache__/
 tools/bench/results/
