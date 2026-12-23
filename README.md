@@ -5,7 +5,7 @@ that plays from **AirPlay 2**, **UPnP/DLNA** and **Bluetooth**, all at once, thr
 mixer, with one volume control, and a small web page to set it up.
 
 It is built for the Zero W's limits (one ARMv6 core, 426 MB of RAM, Wi-Fi and Bluetooth
-on one chip): about **115 MB of RAM in use**, **~7% CPU when idle** and **~25% while
+on one chip): about **100 MB of RAM in use**, **~7% CPU when idle** and **~25% while
 Bluetooth plays**, the web UI costs nothing until it is opened, the receivers start after
 Wi-Fi rather than on the boot path, and Bluetooth plays about **128 ms** after a PipeWire
 laptop sends it (see [Bluetooth latency](#bluetooth-latency) and [Performance](#performance)).
@@ -79,7 +79,7 @@ for a new card start with [Replicate from scratch](#replicate-from-scratch).
    CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 \
      go build -trimpath -ldflags="-s -w" -o deploy/speakerd .
    ./build-bt.sh user@raspberrypi.local      # Bluetooth receiver (Rust) -> deploy/speaker-bt
-   ./build-mpd.sh user@raspberrypi.local     # static FFmpeg, then MPD -> deploy/mpd (~1 min)
+   ./build-mpd.sh user@raspberrypi.local     # FFmpeg and MPD -> deploy/mpd, deploy/av (~1 min)
    ```
 
 3. **Deploy:**
@@ -293,23 +293,24 @@ mixer.
 
 ### Boot time
 
-`deploy/boot-tune.sh` masks systemd generators that do nothing on this board, keeps the
-camera and codec drivers from loading, starts sshd only on connection, keeps the journal in
-RAM (capped at 8 MB), runs the CPU at full speed (`performance` governor) and keeps the
-Wi-Fi address through a brief loss of the link. Measured on a Zero W (kernel clock):
+`deploy/boot-tune.sh` puts the sound card, Wi-Fi and Bluetooth first on the Zero W's one
+core and leaves out, or starts later, what a speaker does not need while it boots. It also
+keeps the journal in RAM (capped at 8 MB), runs the CPU at full speed (`performance`
+governor) and keeps the Wi-Fi address through a brief loss of the link. `--undo` reverts it.
+Seconds since the kernel started, on a Zero W:
 
-| | Before | After |
-|---|---|---|
-| systemd userspace | 28.9 s | ~20.3 s |
-| Generators done | ~12 s | ~7 s |
-| Bluetooth ready | ~50 s | ~39 s |
-| Wi-Fi address (AirPlay/UPnP reachable) | ~27.5 s* | ~27.4 s |
+| | Stock-like (first version) | Previous version | Now |
+|---|---|---|---|
+| Sound card usable | – | 35.6 | **12.9** |
+| Wi-Fi address | ~27.5 | 26.4 | **16.6** |
+| DLNA player running | – | 30.8 | **22.0** |
+| Bluetooth ready | ~50 | 36.3 | **23.1** |
+| systemd "startup finished" | ~34 | 24.0 | **17.1** |
 
-\* already with the generator fix; before it, everything happened ~5 s later.
-
-With this version (static MPD, no soxr benchmark, video drivers blacklisted): 4.2 s kernel
-+ 19.9 s userspace, MPD started 1.8 s after it was asked (was 8.5 s, and upmpdcli's first
-connection timed out), Bluetooth agent ready at 38.1 s.
+Seen from a PC, from the moment a rebooting speaker stops answering until AirPlay answers
+again: 36.7 → **26–27.5 s**, and before, it could only play once the sound card was there, about
+9 s later still. A PC that was connected over Bluetooth is called back 1–5 s after "Bluetooth ready"
+(it depends on when the PC listens; a missed call is repeated after ~10 s).
 
 <details>
 <summary>Findings</summary>
@@ -320,11 +321,25 @@ connection timed out), Bluetooth agent ready at 38.1 s.
 - `rpi-swap-generator` (a shell script) took ~3.4 s before any unit could start, and its
   zram swap sat on the path to `local-fs.target`. Masked: no swap, which is fine at
   ~110 MB in use.
-- udev coldplug costs ~10 s of CPU on the single core; whatever udev loads (wlan0 naming,
-  `hci_uart`, camera drivers) arrives late. So Bluetooth is started by
-  `speaker-bt-start.service` right after Wi-Fi has an address instead of waiting for
-  udev's `bluetooth.target`. Loading `hci_uart` at boot instead made the Wi-Fi address
-  ~5 s later (same chip, same core).
+- udev coldplug cost ~10 s of CPU on the single core, and the sound card came last. The
+  replay ran before the sound and Wi-Fi drivers had loaded, so those two were queued behind
+  575 events, most of them for virtual consoles, RAM disks and kernel bookkeeping. Now the
+  drivers load first, 136 devices are replayed, and udev handles two at a time in order
+  instead of ten at once (`speaker-udev-trigger.conf`): 5.4 s of CPU. Masking 44 rule files
+  for hardware that is not there would save only ~0.3 s more: not done.
+- `speaker-bt-start.service` starts Bluetooth instead of udev's `bluetooth.target`. It used
+  to wait for the Wi-Fi address (same chip, same core: Wi-Fi came ~5 s later otherwise). With
+  the lighter boot both start together: no loss for Wi-Fi, Bluetooth ready 1 s sooner.
+- shairport-sync listened ~5 s after the network was up: Debian's libavcodec loads ~100
+  libraries (x265, X11, ...) from the SD card. `build-mpd.sh` builds the three FFmpeg
+  libraries it needs with only AAC, ALAC and PCM (1.2 MB, bit-identical output), and
+  `install.sh` points its unit at them. Its memory went from 11 to 4 MB too.
+- The kernel spent 1.75 of its 4.2 s in one tracing initcall (`init_kprobe_trace`, waiting for
+  `trace_eval_init`'s work): `initcall_blacklist=` skips both. To try kernel options safely,
+  put them in a `tryboot.txt` and `sudo reboot '0 tryboot'`: a power cycle goes back.
+- The Wi-Fi scan takes ~3 s over all channels: `initial_freq_list` tries the last known one
+  first. With a wrong channel it still connects, ~5 s later.
+- bluetoothd's `hostname` plugin waited for systemd-hostnamed (~2 s).
 - `StartupCPUWeight=` on the receivers got the address ~2 s earlier but delayed everything
   else more: not used.
 - sshd via `ssh.socket`: userspace 23.3 → 20.3 s; readiness milestones gained ~0–1 s.
@@ -346,9 +361,9 @@ connection timed out), Bluetooth agent ready at 38.1 s.
 
 ### Resource use
 
-Measured with all three receivers enabled (PSS): MPD 5 MB idle, shairport-sync 11 MB,
+Measured with all three receivers enabled (PSS): MPD 5 MB idle, shairport-sync 4 MB,
 upmpdcli 6.5 MB, `speaker-bt` 1.6 MB, the web UI 0 MB until it is
-opened. In total about 115 MB of 426 MB in use.
+opened. In total about 100 MB of 474 MB in use.
 
 ### Web UI
 
@@ -414,7 +429,7 @@ dropout soak) and `tools/bench/compare.py BEFORE AFTER` prints the table.
 | `build-bt.sh` | Cross-compiles `speaker-bt`; `build-bt.sh test` runs its unit tests |
 | `build-mpd.sh` | Cross-compiles the minimal MPD with a static, audio-only FFmpeg |
 | `pi-build.sh`, `patches/` | Builds nqptp and shairport-sync (AirPlay 2) on the Pi, pinned and patched |
-| `deploy/` | `os-setup.sh` (base OS), `install.sh`, `boot-tune.sh`, systemd units and drop-ins, MPD binary target |
+| `deploy/` | `os-setup.sh` (base OS), `install.sh`, `boot-tune.sh`, systemd units and drop-ins, MPD and FFmpeg binary target |
 | `tools/` | `latency-meter.py` (end-to-end Bluetooth latency), `bench/` (before/after benchmark) |
 | `docs/stack.html` | Illustrated overview of the stack |
 

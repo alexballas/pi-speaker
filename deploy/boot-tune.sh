@@ -17,6 +17,16 @@
 #   drop-in for whichever .network file matches wlan0): a 3 s reassociation otherwise drops
 #   the DHCP lease and every mDNS record, and needs ~4 s more to get them back. Applied
 #   right away.
+# - Loads the USB sound driver early and makes udev handle sound and Wi-Fi first, two devices
+#   at a time, skipping devices without hardware (speaker-udev-trigger.conf): the card used to
+#   become usable ~10 s after AirPlay was already visible.
+# - Tries the current Wi-Fi channel first (wpa_supplicant's initial_freq_list); if the network
+#   is not there it scans every channel, ~5 s later. Run this again after a channel change.
+# - Trims bluetoothd's plugins (speaker-bluetoothd.conf), starts clock sync and the login
+#   manager 45 s after boot (speaker-late.timer), masks mounts and units nothing here uses.
+# - Zero W only: skips two kernel tracing initcalls (1.8 s of the 4.2 s kernel start; kprobe
+#   events and enum names in traces are lost) and reboots 10 s after a kernel panic.
+# - gpu_mem=16: the small GPU firmware, and 44 MB more RAM.
 set -eu
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
@@ -24,6 +34,14 @@ cd "$(dirname "$0")"
 GENS="rpi-swap-generator zram-generator systemd-gpt-auto-generator systemd-tpm2-generator
 systemd-hibernate-resume-generator netplan dpkg-limit systemd-rc-local-generator
 systemd-sysv-generator systemd-system-update-generator systemd-ssh-generator systemd-run-generator"
+MASK="sys-kernel-debug.mount sys-kernel-tracing.mount sys-kernel-config.mount
+sys-fs-fuse-connections.mount dev-mqueue.mount systemd-network-generator.service
+systemd-networkd-persistent-storage.service systemd-udev-load-credentials.service
+systemd-pstore.service"
+S=/etc/systemd/system
+CFG=/boot/firmware/config.txt CMD=/boot/firmware/cmdline.txt
+WPA=/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+KARGS="panic=10 initcall_blacklist=trace_eval_init,init_kprobe_trace"
 
 if [ "${1:-}" = "--undo" ]; then
 	for g in $GENS; do rm -f "/etc/systemd/system-generators/$g"; done
@@ -34,7 +52,19 @@ if [ "${1:-}" = "--undo" ]; then
 	echo ondemand > /sys/devices/system/cpu/cpufreq/policy0/scaling_governor 2>/dev/null || true
 	rm -f /etc/systemd/network/*.network.d/99-speaker-carrier.conf
 	networkctl reload 2>/dev/null || true
-	systemctl enable ssh.service && systemctl disable ssh.socket
+	systemctl --no-reload enable ssh.service && systemctl --no-reload disable ssh.socket
+	systemctl --no-reload unmask $MASK
+	systemctl --no-reload disable speaker-late.timer 2>/dev/null || true
+	rm -f $S/speaker-late.timer $S/speaker-late.target $S/multi-user.target.wants/systemd-logind.service
+	systemctl --no-reload enable systemd-timesyncd.service
+	rm -f $S/systemd-udev-trigger.service.d/speaker.conf $S/bluetooth.service.d/speaker.conf
+	rmdir $S/systemd-udev-trigger.service.d $S/bluetooth.service.d 2>/dev/null || true
+	rm -f /etc/udev/udev.conf.d/speaker.conf /etc/udev/rules.d/69-libmtp.rules
+	rm -f /etc/modules-load.d/speaker-sound.conf /etc/modules-load.d/20-zram-generator.conf
+	[ ! -f $WPA ] || sed -i '/^initial_freq_list=/d' $WPA
+	for w in $KARGS; do sed -i "1s/ $w\\( \\|\$\\)/\\1/" $CMD; done
+	sed -i '/^# boot-tune.sh:/,+1d' $CFG
+	systemctl daemon-reload
 	echo "Reverted. Reboot to apply."
 	exit 0
 fi
@@ -53,6 +83,29 @@ for n in /etc/systemd/network/*.network; do
 	printf '[Network]\nIgnoreCarrierLoss=10s\n' > "$n.d/99-speaker-carrier.conf"
 done
 networkctl reload 2>/dev/null || true
+if cat /proc/asound/card*/usbid >/dev/null 2>&1; then
+	echo snd-usb-audio > /etc/modules-load.d/speaker-sound.conf
+fi
+ln -sf /dev/null /etc/modules-load.d/20-zram-generator.conf # no swap, see above
+ln -sf /dev/null /etc/udev/rules.d/69-libmtp.rules          # probed the sound card for MTP
+install -d /etc/udev/udev.conf.d $S/systemd-udev-trigger.service.d $S/bluetooth.service.d $S/multi-user.target.wants
+echo children_max=2 > /etc/udev/udev.conf.d/speaker.conf
+install -m 0644 speaker-udev-trigger.conf $S/systemd-udev-trigger.service.d/speaker.conf
+install -m 0644 speaker-bluetoothd.conf $S/bluetooth.service.d/speaker.conf
+install -m 0644 speaker-late.timer speaker-late.target $S/
+systemctl --no-reload mask $MASK
+systemctl --no-reload disable systemd-timesyncd.service
+ln -sf /dev/null $S/multi-user.target.wants/systemd-logind.service
+systemctl --no-reload enable speaker-late.timer
+F=$(wpa_cli -i wlan0 status 2>/dev/null | sed -n 's/^freq=//p')
+if [ -n "$F" ] && [ -f $WPA ]; then
+	sed -i -e '/^initial_freq_list=/d' -e "/^country=/a initial_freq_list=$F" $WPA
+fi
+if [ "$(uname -m)" = armv6l ]; then
+	for w in $KARGS; do tr ' ' '\n' < $CMD | grep -qxF "$w" || sed -i "1s/\$/ $w/" $CMD; done
+fi
+grep -q '^gpu_mem' $CFG || sed -i '1i # boot-tune.sh: the small GPU firmware, 44 MB more RAM\ngpu_mem=16' $CFG
 # Without --now: the running sshd (and this session) are left alone until the reboot.
-systemctl enable ssh.socket && systemctl disable ssh.service
+systemctl --no-reload enable ssh.socket && systemctl --no-reload disable ssh.service
+systemctl daemon-reload
 echo "Done. Reboot to apply."

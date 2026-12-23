@@ -1,0 +1,4 @@
+# Installed by boot-tune.sh, started by speaker-late.timer.
+[Unit]
+Description=Services the speaker does not need while it starts
+Wants=systemd-timesyncd.service systemd-logind.service

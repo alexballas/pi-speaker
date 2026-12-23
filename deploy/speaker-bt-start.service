@@ -1,16 +1,17 @@
-# Bring Bluetooth up right after Wi-Fi has an address. On the Zero W both radios are one
-# chip on one CPU core: loading hci_uart at boot delayed the Wi-Fi IP by ~5 s, while
-# waiting for udev's coldplug to load it took until ~40 s. The wait costs no CPU and
-# runs inside ExecStart, so boot never waits for it. Then wait for the adapter (hci0): if
-# bluetoothd starts before the controller is ready it logs "Failed to set mode" and stays
-# unusable until restarted.
+# Bring Bluetooth up as soon as the network service runs, instead of waiting for udev's
+# coldplug to load hci_uart (~40 s into boot on the Zero W before boot-tune.sh trimmed it).
+# This used to wait for the Wi-Fi address, because both radios are one chip on one CPU core
+# and Wi-Fi came up ~5 s later; since the boot is lighter it costs Wi-Fi nothing measurable
+# and Bluetooth is ready 1 s sooner. The wait for the adapter runs inside ExecStart, so boot
+# never waits for it: if bluetoothd starts before the controller is ready (its address reads
+# as zeros until then) it logs "Failed to set mode" and stays unusable until restarted.
 [Unit]
-Description=Start Bluetooth once Wi-Fi is up
+Description=Start Bluetooth
 After=systemd-networkd.service
 
 [Service]
 Type=simple
-ExecStart=/bin/sh -c '/usr/lib/systemd/systemd-networkd-wait-online -q -i wlan0 -4 --timeout=60; /usr/sbin/modprobe hci_uart; for i in $(seq 1 30); do [ -d /sys/class/bluetooth/hci0 ] && break; sleep 1; done; sleep 3; exec /usr/bin/systemctl start --no-block speaker-bt.service'
+ExecStart=/bin/sh -c '/usr/sbin/modprobe hci_uart; for i in $(seq 1 150); do case "$(hciconfig hci0 2>/dev/null)" in ""|*00:00:00:00:00:00*) sleep 0.2;; *) break;; esac; done; exec /usr/bin/systemctl start --no-block speaker-bt.service'
 
 [Install]
 WantedBy=multi-user.target

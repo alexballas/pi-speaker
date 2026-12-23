@@ -299,7 +299,7 @@ pre,.scroll{overflow-x:auto}
 <h3>Before and after <code>boot-tune.sh</code></h3>
 <div id="ba"></div>
 <div class="key"><span><i style="background:var(--grey)"></i>before</span><span><i style="background:var(--deep)"></i>after</span></div>
-<p class="note">The Wi-Fi times were already measured with the generator fix applied. Measured without SSH polling during boot, which skews numbers on one core.</p>
+<p class="note">The Wi-Fi and sound card times before were already measured with parts of the tuning applied. Measured without SSH polling during boot, which skews numbers on one core.</p>
 </div>
 </div>
 </div>
@@ -380,9 +380,9 @@ bars($('sys'),[['Total',426,'Total RAM: 426 MB','was'],['Programs',112,'Used by 
 const pairs=(el,groups,unit)=>{el.innerHTML=groups.map(([h,a,b,max])=>`<div class="pair"><h3>${esc(h)}</h3><div class="rows" style="margin-top:4px"></div></div>`).join('');
  [...el.querySelectorAll('.rows')].forEach((r,i)=>{const [h,a,b,max,u,la,lb]=groups[i];bars(r,[[la||'before',a,`${h}, ${la||'before'}: ${a} ${u||unit}`,'was thin'],[lb||'after',b,`${h}, ${lb||'after'}: ${b} ${u||unit}`,'thin']],max,u||unit)})};
 pairs($('mpd'),[['Time to start',19,1.3,20,'s','Debian','ours'],['Memory',46,17.5,50,'MB','Debian','ours']]);
-pairs($('ba'),[['systemd userspace',28.9,20.3,50],['Generators done',12,7,50],['Wi-Fi address',27.5,27.4,50],['Bluetooth ready',50,39,50]],'s');
+pairs($('ba'),[['systemd userspace',28.9,14.7,50],['Sound card usable',35.6,12.9,50],['Wi-Fi address',27.5,16.6,50],['Bluetooth ready',50,23.1,50]],'s');
 
-bars($('tl'),[['Root mounted',3.6],['Kernel done',5.6],['Generators done',7],['Boot finished',26.2,'Userspace done: 5.6 s kernel + 20.6 s userspace'],['Wi-Fi address',27.4,'Wi-Fi address: AirPlay and UPnP reachable from here'],['Bluetooth ready',39]],40,'s');
+bars($('tl'),[['Kernel done',2.4],['Sound card usable',12.9],['Wi-Fi address',16.6,'Wi-Fi address: AirPlay answers from here'],['Boot finished',17.1,'Boot finished: 2.4 s kernel + 14.7 s userspace'],['DLNA player',22.0],['Bluetooth ready',23.1]],40,'s');
 
 const ports=[['80','Web UI (speakerd, opened by systemd)','LAN, no login'],['7000 + others','AirPlay 2 (shairport-sync)','LAN'],['49494','UPnP/DLNA renderer (upmpdcli)','LAN'],['6600','MPD control','localhost only'],['22','SSH, sshd started on connect','LAN'],['5353 UDP','mDNS (avahi)','LAN']];
 $('ports').innerHTML=ports.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');

@@ -1,0 +1,12 @@
+# Installed by boot-tune.sh: clock sync and login sessions start once the speaker is up,
+# instead of competing with it for the one core.
+[Unit]
+Description=Start clock sync and the login manager after the speaker
+
+[Timer]
+OnBootSec=45
+AccuracySec=1
+Unit=speaker-late.target
+
+[Install]
+WantedBy=timers.target
