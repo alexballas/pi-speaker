@@ -192,7 +192,7 @@ stream.
 
 Debian's MPD links 326 libraries and needs about 19 s (9 s of CPU) and 46 MB just to start
 on the Zero W. `build-mpd.sh` cross-compiles a minimal MPD 0.24.5 (curl input, FFmpeg
-decoders for MP3/AAC/FLAC/Ogg/Opus/WAV/ALAC, ALSA output, systemd) with clang and lld,
+decoders for MP3/AAC/FLAC/Ogg/Opus/WAV/ALAC, soxr resampler, ALSA output, systemd) with clang and lld,
 against a sysroot copied from the Pi, from a signature-checked tarball.
 
 FFmpeg is built too: static and audio-only (signature-checked 7.1.6, the same version as
@@ -207,6 +207,20 @@ files with cover art open quickly. FFmpeg's network protocols are left out (curl
 HTTP), so rtsp://, rtp://, mms:// and HLS URLs do not play; DLNA does not use them.
 MPD's output and ALSA I/O threads run at real-time priority 40 (`LimitRTPRIO=40`), below
 Bluetooth's 50: the shared mixer's buffer is only 27 ms.
+
+MPD converts everything to the mixer's 44.1 kHz/16 bit itself, with soxr ("high"). Left to
+ALSA's linear converter, 48 kHz files lost 4.7 dB at 19 kHz and a 15 kHz tone came out with
+distortion only 13 dB below it; 44.1 kHz/16-bit files are untouched either way (bit-perfect).
+Measured at the mixer's input:
+
+| File | Noise + distortion at 1 kHz | at 15 kHz | Level at 19 kHz |
+|---|---|---|---|
+| 16/44.1 | −92 dB (the file's own) | −91 dB | 0 dB |
+| 24/48, ALSA → soxr | −64 → **−95 dB** | −13 → **−94 dB** | −4.7 → **0 dB** |
+| 24/96, ALSA → soxr | −76 → **−95 dB** | −29 → **−94 dB** | −1.1 → **0 dB** |
+
+This costs 8–9 points of CPU while such a file plays (whole system: 28 → 36% at 24/48,
+32 → 42% at 24/96) and nothing at 44.1 kHz.
 
 During playback MPD keeps an 8 MiB buffer of decoded audio, and downloads each HTTP track
 of up to 128 MiB whole into RAM (a compile-time constant in MPD 0.24): a 24/96 FLAC can
@@ -428,5 +442,5 @@ pairing window is opened in the web UI; already-paired devices can always connec
 - **Smaller MPD downloads.** Lowering MPD's whole-file buffer cap (128 MiB, a constant in
   `BufferedInputStream.hxx`) to e.g. 32 MiB would bound memory during hi-res playback, at
   the cost of streaming larger files with less cover for Wi-Fi stalls.
-- **Hi-res UPnP.** `dmix` runs at 16-bit/44.1 kHz; 24-bit and 48/96 kHz files are reduced
-  with ALSA's linear converter. A 24-bit `dmix` and MPD built with soxr would keep more.
+- **Hi-res UPnP.** `dmix` runs at 16-bit/44.1 kHz, and 24-bit and 48/96 kHz files are
+  reduced to that. A 24-bit `dmix` would keep more.

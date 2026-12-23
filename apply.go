@@ -241,11 +241,20 @@ input {
 	plugin "curl"
 }
 
+# MPD converts to the mixer's 44.1 kHz itself: left to ALSA, 48 and 96 kHz files would go
+# through its linear interpolator, which distorts treble badly.
+resampler {
+	plugin  "soxr"
+	quality "high"
+	threads "1"
+}
+
 # Shared dmix output (see /etc/asound.conf).
 audio_output {
 	type        "alsa"
 	name        "Speaker"
 	device      "default"
+	format      "44100:16:*"
 ` + mixer + "}\n"
 }
 

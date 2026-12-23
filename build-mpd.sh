@@ -8,7 +8,8 @@
 #   ./build-mpd.sh user@raspberrypi.local [workdir]     -> deploy/mpd
 #
 # The Pi needs these headers once (they define the sysroot ABI):
-#   sudo apt-get install libfmt-dev libcurl4-gnutls-dev libsystemd-dev libasound2-dev zlib1g-dev
+#   sudo apt-get install libfmt-dev libcurl4-gnutls-dev libsystemd-dev libasound2-dev libsoxr-dev \
+#     zlib1g-dev
 set -eu
 PI=${1:?usage: build-mpd.sh user@pi [workdir]}
 W=${2:-${TMPDIR:-/tmp}/mpd-xbuild}
@@ -18,7 +19,9 @@ mkdir -p "$W/sysroot/usr/lib" "$W/sysroot/usr/share" "$W/lld" "$W/src"
 SYS=$W/sysroot
 
 # 1. Sysroot: the Pi's headers, top-level libraries, GCC runtime and kernel uapi headers.
-rsync -a --delete -e ssh --include='/*.so*' --include='/*.a' --include='/*.o' \
+# (Not the biggest libraries, half of the total: nothing here uses them and the Zero's Wi-Fi is slow.)
+rsync -a --delete -e ssh --exclude='/libLLVM*' --exclude='/libgallium*' --exclude='/libicudata*' \
+	--exclude='/libz3*' --exclude='/libcodec2*' --include='/*.so*' --include='/*.a' --include='/*.o' \
 	--include='/pkgconfig/***' --exclude='/*/' --exclude='/*' \
 	"$PI:/usr/lib/arm-linux-gnueabihf/" "$SYS/usr/lib/arm-linux-gnueabihf/"
 rsync -a -e ssh "$PI:/usr/lib/gcc" "$PI:/usr/lib/linux" "$SYS/usr/lib/"
@@ -143,7 +146,7 @@ PKG_CONFIG_SYSROOT_DIR=$SYS meson setup "$W/build" "$W/src/mpd-$V" --cross-file 
 	-Ddatabase=false -Dneighbor=false -Ddsd=false -Dcue=false -Dinotify=false -Ddaemon=false \
 	-Dsystemd=enabled -Dtcp=true -Dlocal_socket=true -Dipv6=enabled \
 	-Depoll=true -Deventfd=true -Dsignalfd=true \
-	-Dcurl=enabled -Dffmpeg=enabled -Dalsa=enabled
+	-Dcurl=enabled -Dffmpeg=enabled -Dalsa=enabled -Dsoxr=enabled
 ninja -C "$W/build"
 llvm-strip -o "$HERE/deploy/mpd" "$W/build/mpd"
 readelf -A "$HERE/deploy/mpd" | grep -q "Tag_CPU_arch: v6" || { echo "not an ARMv6 binary" >&2; exit 1; }
