@@ -159,13 +159,13 @@ pre,.scroll{overflow-x:auto}
 <g fill="var(--ink)" stroke="none" font-weight="600">
 <text x="314" y="88">shairport-sync</text>
 <text x="314" y="198">upmpdcli → MPD</text>
-<text x="314" y="308">bluealsa → bluealsa-aplay</text>
+<text x="314" y="308">speaker-bt</text>
 <text x="314" y="462">speakerd serve</text>
 </g>
 <g fill="var(--soft)" stroke="none" font-size="12">
 <text x="314" y="108">+ nqptp clock sync</text>
 <text x="314" y="218">own MPD, starts on demand</text>
-<text x="314" y="328">+ speakerd bt-agent (pairing)</text>
+<text x="314" y="328">Rust: pairing, SBC, volume</text>
 <text x="314" y="482">Go, exits after 3 idle min</text>
 </g>
 
@@ -364,15 +364,15 @@ const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'
 const parts=[
  ['AirPlay 2','shairport-sync + nqptp (from pi-build.sh)','At boot','11 MB'],
  ['UPnP / DLNA','upmpdcli 1.10 → own MPD 0.24 build','After Wi-Fi; MPD on first use','6.5 + 17.5 MB'],
- ['Bluetooth','BlueZ 5.82, bluez-alsa 4.3.1, speakerd bt-agent','Right after Wi-Fi','≈ 7 MB'],
+ ['Bluetooth','BlueZ 5.82, speaker-bt (own A2DP receiver)','Right after Wi-Fi','≈ 4 MB'],
  ['Web UI','speakerd serve (Go)','On first request; exits after 3 idle min','0 / 8.7 MB']];
 $('parts-t').innerHTML=parts.map(r=>'<tr>'+r.map((c,i)=>i?`<td>${esc(c)}</td>`:`<td><b>${esc(c)}</b></td>`).join('')+'</tr>').join('');
 
-$('gen').innerHTML=['/etc/shairport-sync.conf','/etc/asound.conf','/etc/upmpdcli.conf','/etc/mpd.conf','/etc/speaker/bluealsa-aplay.env','end of /boot/firmware/config.txt'].map(f=>`<li><code>${esc(f)}</code></li>`).join('');
+$('gen').innerHTML=['/etc/shairport-sync.conf','/etc/asound.conf','/etc/upmpdcli.conf','/etc/mpd.conf','end of /boot/firmware/config.txt'].map(f=>`<li><code>${esc(f)}</code></li>`).join('');
 
 const bars=(el,rows,max,unit,cls)=>{el.innerHTML=rows.map(([l,v,tip,c])=>`<div class="row" data-tip="${esc(tip||l+': '+v+' '+unit)}"><span class="lab">${esc(l)}</span><span class="track"><span class="bar ${c||cls||''}" style="display:block;width:${(v/max*100).toFixed(1)}%"></span></span><span class="v">${esc(v)} ${esc(unit)}</span></div>`).join('')};
 
-const mem=[['mpd',17.5,'mpd: 17.5 MB. Only runs once a UPnP client connects'],['journald',17.1,'systemd-journald: 17.1 MB before the RAM-only log; now about 6 MB'],['shairport-sync',11.0],['speakerd',8.7,'speakerd: 8.7 MB while the web UI is open; 0 when idle'],['upmpdcli',6.5],['wpa_supplicant',4.7],['systemd',4.4,'systemd (PID 1): 4.4 MB'],['bluealsa',3.3],['user systemd',3.2],['networkd',2.7,'systemd-networkd: 2.7 MB'],['udevd',2.6,'systemd-udevd: 2.6 MB'],['bluetoothd',2.1]];
+const mem=[['mpd',17.5,'mpd: 17.5 MB. Only runs once a UPnP client connects'],['journald',17.1,'systemd-journald: 17.1 MB before the RAM-only log; now about 6 MB'],['shairport-sync',11.0],['speakerd',8.7,'speakerd: 8.7 MB while the web UI is open; 0 when idle'],['upmpdcli',6.5],['wpa_supplicant',4.7],['systemd',4.4,'systemd (PID 1): 4.4 MB'],['user systemd',3.2],['networkd',2.7,'systemd-networkd: 2.7 MB'],['udevd',2.6,'systemd-udevd: 2.6 MB'],['bluetoothd',2.1],['speaker-bt',1.6]];
 bars($('mem'),mem,18,'MB');
 bars($('sys'),[['Total',426,'Total RAM: 426 MB','was'],['Programs',112,'Used by programs: 112 MB'],['Available',314,'Available: 314 MB, mostly file cache that is freed on demand'],['File cache',292,'Buffers and file cache: 292 MB','was']],426,'MB');
 
@@ -386,7 +386,7 @@ bars($('tl'),[['Root mounted',3.6],['Kernel done',5.6],['Generators done',7],['B
 const ports=[['80','Web UI (speakerd, opened by systemd)','LAN, no login'],['7000 + others','AirPlay 2 (shairport-sync)','LAN'],['49494','UPnP/DLNA renderer (upmpdcli)','LAN'],['6600','MPD control','localhost only'],['22','SSH, sshd started on connect','LAN'],['5353 UDP','mDNS (avahi)','LAN']];
 $('ports').innerHTML=ports.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
 
-const where=[['Source code, deploy scripts','pi-speaker folder on the PC (not a git repository)'],['Settings: the one file to edit','/etc/speaker/speaker.conf'],['Programs','/usr/local/bin/speakerd, /usr/local/bin/mpd'],['systemd units and drop-ins','/etc/systemd/system/ (speakerd.socket, upmpdcli, mpd, bluealsa*.d, speaker-bt-*)'],['Original configs backed up','/root/speakerd-backup/'],['Log settings','/etc/systemd/journald.conf.d/99-speaker-volatile.conf'],['Wi-Fi','/etc/wpa_supplicant/wpa_supplicant-wlan0.conf'],['AirPlay base install','~/pi-build.sh on the Pi']];
+const where=[['Source code, deploy scripts','pi-speaker folder on the PC (not a git repository)'],['Settings: the one file to edit','/etc/speaker/speaker.conf'],['Programs','/usr/local/bin/speakerd, /usr/local/bin/speaker-bt, /usr/local/bin/mpd'],['systemd units and drop-ins','/etc/systemd/system/ (speakerd.socket, upmpdcli, mpd, speaker-bt, speaker-bt-start)'],['Original configs backed up','/root/speakerd-backup/'],['Log settings','/etc/systemd/journald.conf.d/99-speaker-volatile.conf'],['Wi-Fi','/etc/wpa_supplicant/wpa_supplicant-wlan0.conf'],['AirPlay base install','~/pi-build.sh on the Pi']];
 $('where').innerHTML=where.map(r=>`<tr><td>${esc(r[0])}</td><td><code>${esc(r[1])}</code></td></tr>`).join('');
 
 const know=[

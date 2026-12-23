@@ -1,0 +1,18 @@
+# The speaker's Bluetooth side (btd/): pairing agent, A2DP receiver, volume. It also pulls in
+# bluetoothd. Started by speaker-bt-start.service once Wi-Fi is up (stock units wait for
+# udev's bluetooth.target, ~40 s into boot on the Zero W), and by bluetooth.service otherwise.
+# Its audio threads run at real-time priority 50: the shared mixer's buffer is only 27 ms.
+[Unit]
+Description=Bluetooth receiver for the speaker
+BindsTo=bluetooth.service
+After=bluetooth.service
+
+[Service]
+ExecStart=/usr/local/bin/speaker-bt
+# Environment=SPEAKER_BT_DEBUG=1      log the buffer level and playing speed every 3 s
+# Environment=SPEAKER_BT_44K_ONLY=1   offer only 44.1 kHz, so that senders resample
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=bluetooth.service

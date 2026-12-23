@@ -7,17 +7,17 @@ level meter (first 1 ms window 12 dB over the noise floor), shown as bars.
 
   --pi HOST (default; no microphone needed)
       PC:  records the sink's monitor, stamped against the wall clock = burst leaves the PC
-      Pi:  tools/latency-tap.py routes bluealsa-aplay through an ALSA file tap for the run
+      Pi:  tools/latency-tap.py routes speaker-bt through an ALSA file tap for the run
            = burst reaches the shared mixer; plus the mixer's ring buffer, modelled from the
            card's live buffer and period sizes (dmix keeps its write pointer private).
            Clocks are aligned by UDP pings (uncertainty: half the best round trip).
-      latency = Bluetooth link + Pi (stream pipe, bluealsa-aplay) + mixer ring buffer.
+      latency = Bluetooth link + Pi (speaker-bt's queue) + mixer ring buffer.
   --mic NODE (acoustic)
       Records the sink's monitor and a microphone in ONE PipeWire stream (shared clock).
       Adds the DAC, the air path and the mic's own capture latency.
 
 The stream is kept running (silence) for --warmup s first, so bursts are measured in the
-steady state the speaker settles into (bt-agent trims the start-up backlog over ~10 s).
+steady state the speaker settles into (speaker-bt plays off the start-up backlog over ~20 s).
 Other audio playing to the same sink is fine for the matched filter; the level meter
 needs quiet between bursts.
 

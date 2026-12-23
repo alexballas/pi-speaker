@@ -14,7 +14,7 @@ printf '%s\n' "Types: deb" \
 apt-get update -q
 # MPD itself is our own minimal build (deploy/mpd, see build-mpd.sh); these are its libraries.
 DEBIAN_FRONTEND=noninteractive apt-get install -y -q --no-install-recommends \
-	upmpdcli bluez bluez-alsa-utils alsa-utils \
+	upmpdcli bluez alsa-utils libsbc1 libdbus-1-3 \
 	libfmt10 libcurl3t64-gnutls libasound2t64 libsystemd0 zlib1g
 
 # Purge packages plus only the dependencies that this purge orphans (never pre-existing
@@ -60,21 +60,20 @@ fi
 
 install -m 0755 speakerd /usr/local/bin/speakerd
 install -m 0755 mpd /usr/local/bin/mpd
-# The Bluetooth latency regulator's per-stream loop, in C (speakerd falls back to its own).
-install -d /usr/local/lib/speaker
-if command -v cc >/dev/null; then cc -O2 -o btreg btreg.c || echo "btreg: build failed" >&2; fi
-[ ! -f btreg ] || install -m 0755 btreg /usr/local/lib/speaker/btreg
-# The bluealsa-aplay drop-in runs /usr/local/bin/bluealsa-aplay, the patched build from
-# pi-build-aplay.sh. Without that build, Debian's player under the same name.
-[ -e /usr/local/bin/bluealsa-aplay ] || ln -sf /usr/bin/bluealsa-aplay /usr/local/bin/bluealsa-aplay
+install -m 0755 speaker-bt /usr/local/bin/speaker-bt
+# Earlier versions received Bluetooth with BlueALSA, a regulator and an agent in speakerd.
+# speaker-bt does all of it, and two receivers must not both register with BlueZ. The
+# bluez-alsa-utils package stays installed, disabled: remove it with apt-get if you like.
+for u in speaker-bt-agent.service bluealsa-aplay.service bluealsa.service; do
+	systemctl disable --now $u 2>/dev/null || true
+done
+rm -rf /etc/systemd/system/bluealsa.service.d /etc/systemd/system/bluealsa-aplay.service.d \
+	/etc/systemd/system/speaker-bt-agent.service /usr/local/lib/speaker \
+	/usr/local/bin/bluealsa-aplay /etc/speaker/bluealsa-aplay.env /etc/speaker/bt-volume-aplay
 # A mask (symlink to /dev/null) left by older versions would swallow our mpd.socket.
 [ -L /etc/systemd/system/mpd.socket ] && rm -f /etc/systemd/system/mpd.socket
-install -m 0644 speakerd.socket speakerd.service speaker-bt-agent.service speaker-bt-start.service \
+install -m 0644 speakerd.socket speakerd.service speaker-bt.service speaker-bt-start.service \
 	upmpdcli.service mpd.service mpd.socket /etc/systemd/system/
-for d in bluealsa.service.d bluealsa-aplay.service.d; do
-	install -d /etc/systemd/system/$d
-	install -m 0644 $d/speaker.conf /etc/systemd/system/$d/
-done
 install -m 0644 speaker-http.avahi.service /etc/avahi/services/speaker-http.service
 
 # Show up as a loudspeaker, and let a phone that forgot us pair again without fuss.
@@ -99,14 +98,12 @@ EOF
 fi
 
 systemctl daemon-reload
-# Refresh the agent's enablement links (its [Install] target has changed over versions).
-systemctl is-enabled -q speaker-bt-agent.service 2>/dev/null && systemctl reenable speaker-bt-agent.service
 rm -f /etc/modules-load.d/speaker-bluetooth.conf
 # A web UI still running the old binary would apply settings with the old code; the socket
 # starts the new one on the next request.
 systemctl stop speakerd.service 2>/dev/null || true
 # Pick up new binaries and drop-ins (interrupts Bluetooth playback for a moment).
-systemctl try-restart speaker-bt-agent.service bluealsa.service bluealsa-aplay.service mpd.service
+systemctl try-restart speaker-bt.service mpd.service
 systemctl enable --now speakerd.socket
 /usr/local/bin/speakerd apply
 echo "Done. Web UI: http://$(hostname).local/"

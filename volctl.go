@@ -2,6 +2,8 @@ package main
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"sync"
 	"syscall"
@@ -112,3 +114,25 @@ func openCtl(card string) (int, error) {
 	}
 	return fd, nil
 }
+
+// ctlCardNumber resolves a card id ("Device") to its number via /proc/asound/<id>.
+func ctlCardNumber(card string) (string, error) {
+	link, err := os.Readlink(procRoot + "/asound/" + card)
+	if err != nil || !strings.HasPrefix(link, "card") {
+		return "", fmt.Errorf("unknown card %q", card)
+	}
+	return strings.TrimPrefix(link, "card"), nil
+}
+
+// openCtlDev opens the card's control device with the given flags.
+func openCtlDev(card string, flags int) (int, error) {
+	n, err := ctlCardNumber(card)
+	if err != nil {
+		return -1, err
+	}
+	return syscall.Open("/dev/snd/controlC"+n, flags|syscall.O_CLOEXEC, 0)
+}
+
+// ctlEventSize is sizeof(struct snd_ctl_event): int type, then a union of 60 bytes and
+// struct { unsigned int mask; struct snd_ctl_elem_id id; } (68 bytes).
+const ctlEventSize = 72

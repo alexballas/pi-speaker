@@ -1,101 +1,19 @@
 package main
 
+// Bluetooth settings and status for the web UI, through BlueZ. Pairing, audio and volume are
+// speaker-bt's (btd/).
+
 import (
 	"context"
 	"errors"
 	"log"
 	"os"
-	"os/signal"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/godbus/dbus/v5"
 )
-
-const agentPath = dbus.ObjectPath("/speakerd/agent")
-
-// agent implements org.bluez.Agent1 for a display-less, keyboard-less speaker:
-// accept "Just Works" pairing and trust the device so A2DP connects without prompts.
-type agent struct{ conn *dbus.Conn }
-
-func (a *agent) trust(dev dbus.ObjectPath) {
-	go func() {
-		err := a.conn.Object("org.bluez", dev).Call("org.freedesktop.DBus.Properties.Set", 0,
-			"org.bluez.Device1", "Trusted", dbus.MakeVariant(true)).Err
-		if err != nil {
-			log.Printf("trust %s: %v", dev, err)
-		}
-	}()
-}
-
-func (a *agent) Release() *dbus.Error { return nil }
-func (a *agent) RequestPinCode(d dbus.ObjectPath) (string, *dbus.Error) {
-	a.trust(d)
-	return "0000", nil
-}
-func (a *agent) DisplayPinCode(d dbus.ObjectPath, pin string) *dbus.Error { return nil }
-func (a *agent) RequestPasskey(d dbus.ObjectPath) (uint32, *dbus.Error) {
-	a.trust(d)
-	return 0, nil
-}
-func (a *agent) DisplayPasskey(d dbus.ObjectPath, k uint32, entered uint16) *dbus.Error { return nil }
-func (a *agent) RequestConfirmation(d dbus.ObjectPath, k uint32) *dbus.Error {
-	log.Printf("pairing %s", d)
-	a.trust(d)
-	return nil
-}
-func (a *agent) RequestAuthorization(d dbus.ObjectPath) *dbus.Error {
-	a.trust(d)
-	return nil
-}
-func (a *agent) AuthorizeService(d dbus.ObjectPath, uuid string) *dbus.Error {
-	a.trust(d)
-	return nil
-}
-func (a *agent) Cancel() *dbus.Error { return nil }
-
-func runAgent() error {
-	conn, err := dbus.ConnectSystemBus()
-	if err != nil {
-		return err
-	}
-	setBTRfkill(true)
-	a := &agent{conn: conn}
-	if err := conn.Export(a, agentPath, "org.bluez.Agent1"); err != nil {
-		return err
-	}
-	// On the Zero W the controller sits on a UART and appears a few seconds after bluetoothd.
-	for findAdapter(conn) == "" {
-		time.Sleep(time.Second)
-	}
-	mgr := conn.Object("org.bluez", "/org/bluez")
-	if err := mgr.Call("org.bluez.AgentManager1.RegisterAgent", 0, agentPath, "NoInputNoOutput").Err; err != nil {
-		return err
-	}
-	if err := mgr.Call("org.bluez.AgentManager1.RequestDefaultAgent", 0, agentPath).Err; err != nil {
-		return err
-	}
-	c, err := loadConfig()
-	if err != nil {
-		log.Printf("config: %v (using defaults)", err)
-	}
-	if err := configureAdapter(conn, c); err != nil {
-		log.Printf("adapter: %v", err)
-	}
-	// Never come up visible: pairing needs the web UI to open a window.
-	if err := setVisible(conn, false); err != nil {
-		log.Printf("adapter: %v", err)
-	}
-	log.Print("agent ready, not visible")
-	go watchBTLatency(conn)
-	go watchBTVolume()
-	sig := make(chan os.Signal, 1)
-	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
-	<-sig
-	return nil
-}
 
 type btManaged = map[dbus.ObjectPath]map[string]map[string]dbus.Variant
 

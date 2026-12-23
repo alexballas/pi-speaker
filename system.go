@@ -262,7 +262,7 @@ var (
 var playerUnits = []struct{ unit, label string }{
 	{"shairport-sync.service", "AirPlay"},
 	{"mpd.service", "UPnP"},
-	{"bluealsa-aplay.service", "Bluetooth"},
+	{"speaker-bt.service", "Bluetooth"},
 }
 
 // playingSources finds which processes hold a playback PCM open; with dmix every client

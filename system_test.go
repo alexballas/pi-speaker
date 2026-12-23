@@ -48,7 +48,7 @@ const running = "state: RUNNING\nowner_pid   : 2572\n"
 func TestPlayingSources(t *testing.T) {
 	pcm, ctl := "/dev/snd/pcmC0D0p", "/dev/snd/controlC0"
 	all := map[string][]string{
-		"2572": {"bluealsa-aplay", "/dev/null", pcm},
+		"2572": {"speaker-bt", "/dev/null", pcm},
 		"1911": {"mpd", ctl},
 		"1300": {"shairport-sync", "socket:[1]", pcm},
 		"900":  {"aplay", pcm},
@@ -57,7 +57,7 @@ func TestPlayingSources(t *testing.T) {
 	units := map[string]string{
 		"shairport-sync.service": "1300\n",
 		"mpd.service":            "1911\n",
-		"bluealsa-aplay.service": "2572\n",
+		"speaker-bt.service":     "2572\n",
 	}
 	for _, tc := range []struct {
 		name  string
@@ -71,7 +71,7 @@ func TestPlayingSources(t *testing.T) {
 		{"aplay alone", []string{running}, map[string][]string{"900": all["900"]}, map[string]string{}, []string{}},
 		{"unknown player only", []string{running}, map[string][]string{"950": all["950"], "900": all["900"], "1911": all["1911"]},
 			map[string]string{"mpd.service": "1911\n"}, []string{"myplayer"}},
-		{"more open substreams than players", []string{running, running}, all, map[string]string{"bluealsa-aplay.service": "2572\n"},
+		{"more open substreams than players", []string{running, running}, all, map[string]string{"speaker-bt.service": "2572\n"},
 			[]string{"AirPlay", "Bluetooth", "myplayer"}},
 		{"no substream files: full scan", nil, all, units, []string{"AirPlay", "Bluetooth", "myplayer"}},
 	} {
@@ -89,8 +89,8 @@ func TestPlayingSources(t *testing.T) {
 func TestPlayingSourcesMatchesScan(t *testing.T) {
 	pcm := "/dev/snd/pcmC0D0p"
 	fakeProc(t, []string{running}, map[string][]string{
-		"31000": {"bluealsa-aplay", pcm}, "4000": {"mpd", pcm}, "500": {"shairport-sync", pcm},
-	}, map[string]string{"shairport-sync.service": "500", "mpd.service": "4000", "bluealsa-aplay.service": "31000 32000"})
+		"31000": {"speaker-bt", pcm}, "4000": {"mpd", pcm}, "500": {"shairport-sync", pcm},
+	}, map[string]string{"shairport-sync.service": "500", "mpd.service": "4000", "speaker-bt.service": "31000 32000"})
 	if got, want := playingSources(), scanPlaying(); !reflect.DeepEqual(got, want) {
 		t.Errorf("fast %v, scan %v", got, want)
 	}

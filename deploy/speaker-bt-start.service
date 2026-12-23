@@ -10,7 +10,7 @@ After=systemd-networkd.service
 
 [Service]
 Type=simple
-ExecStart=/bin/sh -c '/usr/lib/systemd/systemd-networkd-wait-online -q -i wlan0 -4 --timeout=60; /usr/sbin/modprobe hci_uart; for i in $(seq 1 30); do [ -d /sys/class/bluetooth/hci0 ] && break; sleep 1; done; sleep 3; exec /usr/bin/systemctl start --no-block speaker-bt-agent.service'
+ExecStart=/bin/sh -c '/usr/lib/systemd/systemd-networkd-wait-online -q -i wlan0 -4 --timeout=60; /usr/sbin/modprobe hci_uart; for i in $(seq 1 30); do [ -d /sys/class/bluetooth/hci0 ] && break; sleep 1; done; sleep 3; exec /usr/bin/systemctl start --no-block speaker-bt.service'
 
 [Install]
 WantedBy=multi-user.target

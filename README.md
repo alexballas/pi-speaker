@@ -5,16 +5,16 @@ that plays from **AirPlay 2**, **UPnP/DLNA** and **Bluetooth**, all at once, thr
 mixer, with one volume control, and a small web page to set it up.
 
 It is built for the Zero W's limits (one ARMv6 core, 426 MB of RAM, Wi-Fi and Bluetooth
-on one chip): about **115 MB of RAM in use**, **~7% CPU when idle** and **~35% while
+on one chip): about **115 MB of RAM in use**, **~7% CPU when idle** and **~25% while
 Bluetooth plays**, the web UI costs nothing until it is opened, the receivers start after
-Wi-Fi rather than on the boot path, and Bluetooth plays about **113 ms** after a PipeWire
+Wi-Fi rather than on the boot path, and Bluetooth plays about **128 ms** after a PipeWire
 laptop sends it (see [Bluetooth latency](#bluetooth-latency) and [Performance](#performance)).
 
 ```mermaid
 flowchart LR
   A["iPhone / Mac"] -- "AirPlay 2" --> S["shairport-sync<br/>+ nqptp"]
   D["DLNA app / TV"] -- "UPnP :49494" --> U["upmpdcli → MPD<br/>(minimal build)"]
-  P["Phone / laptop"] -- "A2DP" --> B["BlueALSA →<br/>bluealsa-aplay"]
+  P["Phone / laptop"] -- "A2DP" --> B["speaker-bt<br/>(Rust)"]
   W["Browser"] -- "HTTP :80" --> K["speakerd serve<br/>(Go web UI)"]
   S --> X["ALSA dmix<br/>44.1 kHz"]
   U --> X
@@ -22,13 +22,13 @@ flowchart LR
   X --> C["USB card / I2S DAC<br/>one volume control"]
   K -. "writes configs,<br/>restarts services" .-> S & U & B
   K -. "volume" .-> C
-  G["speakerd bt-agent"] -. "pairing, latency control,<br/>Bluetooth volume sync" .-> B
+  B -. "volume" .-> C
 ```
 
 ## Features
 
 - **Three receivers, one output.** AirPlay 2 (shairport-sync), UPnP/DLNA MediaRenderer
-  (upmpdcli + MPD) and Bluetooth A2DP sink (BlueALSA) all play into one ALSA `dmix`, so
+  (upmpdcli + MPD) and Bluetooth (speaker-bt, our own A2DP receiver) all play into one ALSA `dmix`, so
   they can even play at the same time.
 - **One volume.** The web UI slider, the AirPlay slider, a DLNA app's volume and the
   phone's Bluetooth volume all move the same control (the card's hardware mixer, or a
@@ -40,8 +40,8 @@ flowchart LR
   times, temperature and uptime.
 - **One settings file.** `/etc/speaker/speaker.conf` is the only thing to edit; every
   service config is generated from it.
-- **Low-latency Bluetooth** for any sender and sample rate, without dropouts (see
-  [Bluetooth latency](#bluetooth-latency)).
+- **Low-latency Bluetooth** for any sender and sample rate, without dropouts, and the
+  real delay is reported to the sender (see [Bluetooth latency](#bluetooth-latency)).
 - **Light.** The web UI is socket-activated and exits after 3 idle minutes; the AirPlay
   daemons are patched not to poll when idle; our own MPD build (static, audio-only FFmpeg)
   starts in about 1 s instead of 19 s and needs 11 MB.
@@ -55,7 +55,7 @@ flowchart LR
 | OS | Raspberry Pi OS Lite, Debian 13 "trixie" |
 | Network | Wi-Fi managed by `systemd-networkd` + `wpa_supplicant@wlan0`, set up by `deploy/os-setup.sh` (the receivers wait for `wlan0` with `systemd-networkd-wait-online`) |
 | Audio | A USB sound card, or a supported I2S DAC (HiFiBerry, IQaudIO, JustBoom, Allo Boss, MAX98357A, Google Voice HAT) |
-| To build | A Linux PC with Go ≥ 1.24; for MPD also clang, lld (fetched by the script), llvm-ar/nm/ranlib, meson, ninja, make, rsync, gpg. The Pi needs the header packages listed at the top of `build-mpd.sh` |
+| To build | A Linux PC with Go ≥ 1.24, Rust with the `arm-unknown-linux-gnueabihf` target, clang and rsync; for MPD also lld (fetched by the script), llvm-ar/nm/ranlib, meson, ninja, make, gpg. The Pi needs the header packages listed at the top of `build-mpd.sh` and `build-bt.sh` |
 
 ## Install
 
@@ -73,19 +73,12 @@ for a new card start with [Replicate from scratch](#replicate-from-scratch).
    Running it again is safe: it resets both source trees to the pinned commits and applies
    the patches again.
 
-   The patched Bluetooth player is a separate, short build (~2 min; see
-   [Bluetooth latency](#bluetooth-latency)). Without it `install.sh` uses Debian's player:
-
-   ```sh
-   scp -r pi-build-aplay.sh patches user@raspberrypi.local:
-   ssh user@raspberrypi.local sh pi-build-aplay.sh
-   ```
-
 2. **Build** (on the PC):
 
    ```sh
    CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 \
      go build -trimpath -ldflags="-s -w" -o deploy/speakerd .
+   ./build-bt.sh user@raspberrypi.local      # Bluetooth receiver (Rust) -> deploy/speaker-bt
    ./build-mpd.sh user@raspberrypi.local     # static FFmpeg, then MPD -> deploy/mpd (~1 min)
    ```
 
@@ -98,8 +91,8 @@ for a new card start with [Replicate from scratch](#replicate-from-scratch).
 
    `install.sh` can be run again at any time. On its first run it backs up every file it
    will start generating to `/root/speakerd-backup/` and takes the speaker name and output
-   from the existing `shairport-sync.conf`. It also compiles the Bluetooth regulator's small
-   C helper (`deploy/btreg.c`) with the Pi's own `cc`.
+   from the existing `shairport-sync.conf`. It also turns off
+   the BlueALSA services that earlier versions used (the package stays installed).
 
 4. **Optional boot tuning** (see [Boot time](#boot-time)); reversible with `--undo`:
 
@@ -119,7 +112,7 @@ Everything this speaker runs is reproduced by the scripts in this repository, in
 2. **Base OS** (on the Pi): Wi-Fi through systemd-networkd + wpa_supplicant instead of
    NetworkManager (it takes over the network NetworkManager is connected to; WPA2-Personal,
    hidden networks too), DNS as a static `/etc/resolv.conf`, config.txt and cmdline.txt for a
-   headless speaker, the Wi-Fi driver loaded early, unused units masked, cloud-init removed.
+   headless speaker, the Wi-Fi driver loaded early, Wi-Fi power saving off, unused units masked, cloud-init removed.
    wpa_supplicant checks the new configuration before NetworkManager is turned off, and on
    the first boot after the switch a watchdog brings NetworkManager back (and reboots) if
    wlan0 has no address within 3 minutes. Then reboot:
@@ -132,9 +125,8 @@ Everything this speaker runs is reproduced by the scripts in this repository, in
 
    `sudo ./os-setup.sh --check` lists what it would change and changes nothing;
    `--undo` gives Wi-Fi back to NetworkManager.
-3. **AirPlay 2**: `pi-build.sh` with `patches/`, and the patched Bluetooth player:
-   `pi-build-aplay.sh` (see [Install](#install), step 1).
-4. **Build** `deploy/speakerd` and `deploy/mpd` on the PC, then **deploy** with
+3. **AirPlay 2**: `pi-build.sh` with `patches/` (see [Install](#install), step 1).
+4. **Build** `deploy/speakerd`, `deploy/speaker-bt` and `deploy/mpd` on the PC, then **deploy** with
    `install.sh` (Install, steps 2-3).
 5. **Boot tuning**: `boot-tune.sh` (Install, step 4), then reboot.
 6. Open `http://raspberrypi.local/` and choose the output card.
@@ -143,7 +135,7 @@ What a fresh install does not bring back, because it belongs to one device: Blue
 pairings (`/var/lib/bluetooth`), SSH host keys, the Wi-Fi password, `/etc/speaker/speaker.conf`
 (the web UI writes it) and the saved mixer volume (`/var/lib/alsa/asound.state`). Copy those
 across if you want the same identity. Packages also move on: apt installs the current
-versions of upmpdcli, BlueALSA and the kernel, while shairport-sync, nqptp, MPD and FFmpeg
+versions of upmpdcli, BlueZ and the kernel, while shairport-sync, nqptp, MPD and FFmpeg
 are pinned.
 
 For an exact copy of a working card, image it from the PC (card in a reader, `/dev/sdX` as
@@ -177,7 +169,6 @@ services affected. Generated, so don't edit them by hand:
 | `/etc/asound.conf` | `dmix` on the chosen card, plus `softvol` without a hardware mixer |
 | `/etc/upmpdcli.conf` | name |
 | `/etc/mpd.conf` | output and volume control |
-| `/etc/speaker/bluealsa-aplay.env` | Bluetooth volume control (synced by `speakerd bt-agent`) |
 | end of `/boot/firmware/config.txt` | DAC overlay; `disable-bt` when Bluetooth is off (needs a reboot) |
 
 Pick the card's **hardware** volume control when it has one (the UI preselects it): then
@@ -194,8 +185,7 @@ stream.
 | 7000 + others | `shairport-sync`, `nqptp` | AirPlay 2 |
 | 49494 | `upmpdcli` | One UPnP MediaRenderer (OpenHome off) |
 | 6600 (localhost) | `mpd` | Started by `mpd.socket` when upmpdcli connects (at boot: upmpdcli keeps a connection open) |
-| — | `bluealsa`, `bluealsa-aplay` | A2DP sink, SBC |
-| — | `speakerd bt-agent` | Pairing agent ("Just Works"), Bluetooth latency regulator (one `btreg` helper per stream), Bluetooth volume sync, 44.1 kHz request |
+| — | `speaker-bt` | The whole Bluetooth side: pairing agent ("Just Works"), A2DP sink (SBC), volume sync. Reads `/etc/speaker/speaker.conf` |
 | 5353/udp | `avahi-daemon` | Announces the host, AirPlay and the web UI |
 
 ### Why our own MPD
@@ -242,50 +232,48 @@ above 60 ms, reconsider this.)
 
 ### Bluetooth latency
 
-`tools/latency-meter.py` measures it end to end: it plays tone bursts to the speaker from a
-PipeWire PC and finds each one in the PC's sink monitor and, through a temporary ALSA tap,
-on its way into the Pi's mixer (clocks aligned by UDP pings to about ±1 ms), plus the
-mixer's ring buffer. From a PipeWire laptop: **~113 ms** (103–122 ms across connections) from
-the PC's Bluetooth output to the DAC. Of that, the Pi holds ~50 ms in the stream pipe
-(median; the regulator keeps its *lowest* fill near 20 ms, and the sender's clumps sit on
-top) and ~23 ms in the mixer's ring buffer; the rest is the sender's own buffering and the
-radio, and it varies by connection.
+`speaker-bt` (`btd/`, Rust) is the whole Bluetooth side in one process: it registers SBC
+endpoints with BlueZ, and one real-time thread per stream reads the packets, decodes them
+(libsbc), buffers, resamples and writes to the shared mixer. It replaced BlueALSA's two
+daemons, a patch to one of them, a regulator that trimmed the pipe between them, and an
+agent in `speakerd`.
 
-| Stage | Setting | Why |
+| Stage | How | Why |
 |---|---|---|
-| Stream pipe (BlueALSA → bluealsa-aplay) | Regulated by `speakerd bt-agent` (`btlatency.go`); the per-stream 50 ms loop runs in a small C helper, `/usr/local/lib/speaker/btreg` (`deploy/btreg.c`) | Senders deliver audio in clumps (gaps up to ~60 ms), and the backlog that forms when a stream starts never drains by itself. The regulator gives the pipe room for 186 ms but holds its lowest fill over each 10 s near 20 ms (882 frames at 44.1 kHz, 960 at 48 kHz), discarding the excess 10 frames (~0.2 ms) at a time, which is inaudible. After a start or a pause the first window is only 2 s (keeping ~60 ms), and it cuts 20 frames at a time while more than 45 ms is pending, so a backlog clears in ~10–20 s instead of 20–40 s. It also absorbs a sender whose clock runs fast. The helper exists because Go's runtime made ~20 clock system calls per tick on this board: the agent went from 2.4% CPU while streaming to 0.7% with the helper (speakerd falls back to its own identical loop without it). |
-| Stream start | `bluealsa-aplay` patched (`patches/bluealsa-aplay-prebuffer.patch`, built by `pi-build-aplay.sh` into `/usr/local/bin`) to collect ~85 ms in the pipe before its first write (100 ms asked, capped at half the pipe; a sound shorter than that plays after 250 ms) | ALSA starts playing once the mixer's 27 ms buffer is full, and at that moment that is the whole reserve: the next gap between the sender's clumps ran it dry, again and again until the stalls had built a backlog. Ten starts from a PipeWire laptop: 7 underran with Debian's player (35 underruns), none with the patch. The first sound comes ~70–110 ms later; the regulator then trims the pipe to the same level as before. |
-| Shared mixer (`dmix`) | 1176-frame buffer (27 ms), 294-frame period | 294 = 147 × 2 and 44100/48000 = 147/160, so a 48 kHz stream gets exact 320-frame periods through ALSA's rate converter instead of a rounded, drifting ratio. |
-| Scheduling | Real-time priority for `bluealsa-aplay` and BlueALSA's IO threads | Debian's `bluealsa` unit forbids real-time scheduling; the drop-in re-allows it. |
-| Sample rate | `--a2dp-force-audio-cd` | Asks senders for 44.1 kHz so nothing is resampled. Senders that start the connection (a PipeWire laptop) still pick 48 kHz, which the settings above handle. `speakerd bt-agent` asks such senders to switch (`btcodec.go`, through BlueALSA's SelectCodec with the same bitpool; a ~1 s gap at the start): that removes ALSA's linear resampler and measured ~8 points less CPU while streaming, but from a PipeWire laptop ~20 ms *more* end-to-end latency (the laptop resamples and buffers instead), and BlueALSA 4.3.1 often refuses the request right after a connection ("SEP codec not available"); the stream then stays at 48 kHz. It is on by default: speaker-bt-agent.service sets `Environment=SPEAKER_BT_PREFER_44K=1`, to keep 48 kHz streams off the 44.1 kHz mixer. Set it to `0` there to turn it off. |
+| Queue | Collects 80 ms before the first sound, then holds the *lowest* fill (queue + mixer buffer) at 45 ms | Senders deliver audio in clumps (gaps up to ~60 ms). The low point between clumps is the reserve against a late packet; anything above it is needless delay. |
+| Holding the level | Plays up to 0.2% fast or slow (0.4%, 7 cents, while far off), decided every 3 s | This works off the backlog that forms when a stream starts (in ~20 s) and absorbs the difference between the sender's clock and the card's. No sample is cut or repeated: the earlier regulator discarded 10-20 frames at a time, up to 20 times a second. |
+| Resampler | 32-tap windowed sinc, 512 phases, 16-bit integer (`smlad`), ~2% CPU | Needed for the speed control anyway, so it also converts 48 kHz senders to the mixer's 44.1 kHz, better than ALSA's linear converter. Offering only 44.1 kHz therefore saves nothing (12.8% against 13.0% CPU); `SPEAKER_BT_44K_ONLY=1` in the unit does it anyway. |
+| Lost packets | Replaced by the same length of silence, with 3 ms fades | Keeps the timeline, so one loss does not eat into the reserve. |
+| Running dry | Fades out, collects 80 ms again, fades in; the 45 ms target rises by 10 ms (up to 90) and comes back down after 10 min | One short gap instead of a burst of clicks. |
+| Shared mixer (`dmix`) | 1176-frame buffer (27 ms), 294-frame period; refilled when 14 ms are left | 294 = 147 × 2 and 44100/48000 = 147/160, so other 48 kHz clients get exact 320-frame periods through ALSA's rate converter. |
+| Delay report | The measured delay is set as the transport's `Delay` | Senders that use it can keep video in sync. |
+
+Each stream logs one line when it ends (packets, losses, gaps, underruns, lowest reserve);
+`SPEAKER_BT_DEBUG=1` in the unit logs the level every 3 s. When `speaker-bt` restarts, it
+reconnects the senders that were connected (~7 s).
+
+`tools/latency-meter.py` measures the delay end to end: it plays tone bursts to the speaker
+from a PipeWire PC and finds each one in the PC's sink monitor and, through a temporary ALSA
+tap, on its way into the Pi's mixer (clocks aligned by UDP pings to about ±1 ms), plus the
+mixer's ring buffer. From a PipeWire PC: **~128 ms** to the DAC, against ~110 ms for the BlueALSA
+stack on the same day (single connections; it varied by ~20 ms between connections before).
+The meter takes the mixer buffer as always full, which overstates `speaker-bt` by a few ms;
+the rest is a larger reserve (`TARGET` in `audio.rs`), kept on purpose: in two
+10-minute streams it dipped to 17 and 10 ms without a gap.
 
 What is left is set by the radio: packets arrive 2–3 at a time with spreads of 45–69 ms
 (measured with `btmon`), and the Zero W's Wi-Fi and Bluetooth share one chip. Expect an
-occasional short glitch when the link stalls. Wi-Fi power saving made no difference, to
-Bluetooth latency or to network round trips.
+occasional short glitch when the link stalls.
 
 ### Bluetooth volume
 
-`bluealsa-aplay --volume=mixer` keeps the sender's Bluetooth volume and the card's volume
-control in step itself, but it writes every change of the card's control back to BlueALSA as
-the new Bluetooth volume. While someone drags a laptop's volume slider, those write-backs
-carry stale values; they fight the incoming steps (the volume goes up and down and keeps
-moving for ~25 s after the slider stops), and each one makes BlueALSA call BlueZ
-synchronously, which fails ("Unable to set volume") and starves the audio pipe (dropouts).
-One minute of dragging measured 240 stale write-backs, 758 dropped-frame overruns and 21
-underruns.
-
-So `speakerd bt-agent` does the sync instead (`btvol.go`), and bluealsa-aplay runs with
-`--volume=none`: it applies only the latest Bluetooth volume to the card (one writer,
-latest value wins), never echoes its own writes back, and reports real changes made
-elsewhere (web UI, AirPlay, DLNA) to the senders. It talks to the card through ALSA control
-ioctls (`alsactl.go`), with alsa-lib's own dB mapping ported line by line (`alsatlv.go`,
-checked against ~50,000 values from libasound), so every volume position is exactly what it
-was. The same 15 s rough drag: 0 overruns, 0 underruns, 35 card writes instead of 729, and
-the volume settles 0.24 s after the slider stops.
-
-To hand the sync back to bluealsa-aplay: `sudo touch /etc/speaker/bt-volume-aplay`, then
-`sudo speakerd apply`.
+The sender's Bluetooth volume and the card's volume control move together (`volume.rs`):
+the newest Bluetooth volume goes to the card (a burst of slider steps costs one write), and
+changes made elsewhere (web UI, AirPlay, DLNA) go to the sender. The program recognises the
+echo of its own changes on both sides, so nothing moves back and forth. When a stream
+starts, the card's volume is sent to the sender. Muting the card shows as volume 0. The
+mapping is BlueALSA's, 10 dB per halving of the Bluetooth volume, set through alsa-lib's
+mixer.
 
 ### Boot time
 
@@ -343,7 +331,7 @@ connection timed out), Bluetooth agent ready at 38.1 s.
 ### Resource use
 
 Measured with all three receivers enabled (PSS): MPD 5 MB idle, shairport-sync 11 MB,
-upmpdcli 6.5 MB, BlueALSA ~5 MB, `speakerd` bt-agent ~4 MB, the web UI 0 MB until it is
+upmpdcli 6.5 MB, `speaker-bt` 1.6 MB, the web UI 0 MB until it is
 opened. In total about 115 MB of 426 MB in use.
 
 ### Web UI
@@ -380,6 +368,18 @@ PipeWire laptop (USB card, all receivers on):
 | Bluetooth volume drag: overruns / underruns | 758 / 21 | **0 / 0** |
 | Boot (kernel + userspace) | 26.2 s | **24.0 s** |
 
+Since then `speaker-bt` has replaced the BlueALSA stack. Same Zero W and card, 48 kHz pink
+noise from a PipeWire PC (CPU from the scheduler's nanosecond counters; the kernel's tick
+counters, used above, misjudge short bursts of work by several points):
+
+| | BlueALSA stack | `speaker-bt` |
+|---|---|---|
+| CPU, Bluetooth playing, whole system | 29.5% | **25.4%** |
+| CPU, Bluetooth processes | 17.8% | **13.0%** |
+| Memory, Bluetooth processes (PSS) | 16 MB | **1.6 MB** |
+| 10 stream starts: gaps or underruns | 0 (7 of 10 before its patch) | 0 |
+| End to end from a PipeWire PC | **~110 ms** | ~128 ms |
+
 `tools/bench/bench.sh LABEL` runs the scenarios (idle, Bluetooth, DLNA, web, latency, a
 dropout soak) and `tools/bench/compare.py BEFORE AFTER` prints the table.
 
@@ -387,18 +387,17 @@ dropout soak) and `tools/bench/compare.py BEFORE AFTER` prints the table.
 
 | Path | What |
 |---|---|
-| `main.go` | `speakerd serve \| apply \| bt-agent` |
+| `main.go` | `speakerd serve \| apply` |
 | `config.go` | `speaker.conf`: fields, validation, DAC overlay list |
 | `apply.go` | Generates every config file and (re)starts services |
 | `web.go`, `index.html` | Web UI and its JSON API |
 | `system.go` | Sound cards, mixers, volume, what is playing, boot times |
-| `bt.go`, `btcache.go` | Bluetooth pairing agent and adapter settings; cached Bluetooth status for the web UI |
-| `btlatency.go`, `deploy/btreg.c` | Bluetooth stream latency regulator and its C helper |
-| `btvol.go`, `alsactl.go`, `alsatlv.go`, `volctl.go` | Bluetooth volume sync; ALSA control ioctls and alsa-lib's dB mapping; volume event cache |
-| `btcodec.go` | Asks 48 kHz SBC senders for 44.1 kHz (on by default, set in speaker-bt-agent.service) |
+| `bt.go`, `btcache.go` | Bluetooth adapter settings, pairing window and paired devices for the web UI; cached status |
+| `volctl.go` | Volume cache, dropped on the card's control events |
+| `btd/` | `speaker-bt`, the Bluetooth receiver (Rust): `main.rs` BlueZ and D-Bus, `audio.rs` buffer and playback, `resample.rs`, `sbc.rs`, `volume.rs` |
+| `build-bt.sh` | Cross-compiles `speaker-bt`; `build-bt.sh test` runs its unit tests |
 | `build-mpd.sh` | Cross-compiles the minimal MPD with a static, audio-only FFmpeg |
 | `pi-build.sh`, `patches/` | Builds nqptp and shairport-sync (AirPlay 2) on the Pi, pinned and patched |
-| `pi-build-aplay.sh` | Builds the patched `bluealsa-aplay` (pre-buffer at stream start) on the Pi |
 | `deploy/` | `os-setup.sh` (base OS), `install.sh`, `boot-tune.sh`, systemd units and drop-ins, MPD binary target |
 | `tools/` | `latency-meter.py` (end-to-end Bluetooth latency), `bench/` (before/after benchmark) |
 | `docs/stack.html` | Illustrated overview of the stack |
@@ -416,7 +415,7 @@ pairing window is opened in the web UI; already-paired devices can always connec
   its title and art; `&quot;` or a raw `"` works. Playback is unaffected.
 - `install.sh` only purges dependencies orphaned by its own removals, never pre-existing
   orphans. It removes gmediarender and Debian's MPD left by earlier versions.
-- Bluetooth was soft-blocked by rfkill on a fresh install; `speakerd` unblocks it when
+- Bluetooth was soft-blocked by rfkill on a fresh install; `speakerd` and `speaker-bt` unblock it when
   Bluetooth is enabled.
 - The AirPlay 2 build of shairport-sync accepts a classic AirPlay (RAOP) connection, e.g.
   from PipeWire's `raop-discover` module, but does not play it; AirPlay 2 senders (Apple
@@ -424,9 +423,6 @@ pairing window is opened in the web UI; already-paired devices can always connec
 
 ## Ideas
 
-- **Lip sync.** The speaker reports a delay of 0 to Bluetooth senders, so video players
-  cannot compensate. BlueALSA 4.3.1 never sends its delay to BlueZ (upstream's development
-  branch does); a small patch would let `speakerd` report the measured value.
 - **Smaller MPD downloads.** Lowering MPD's whole-file buffer cap (128 MiB, a constant in
   `BufferedInputStream.hxx`) to e.g. 32 MiB would bound memory during hi-res playback, at
   the cost of streaming larger files with less cover for Wi-Fi stalls.

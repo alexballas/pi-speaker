@@ -2,26 +2,26 @@
 """Pi side of tools/latency-meter.py --pi: an ALSA tap in front of the shared mixer.
 
 Runs as root on the Pi, standard library only. For SECS seconds it:
-  - routes bluealsa-aplay through `type file` into a FIFO, then on to the usual mixer
-    (a runtime-only drop-in under /run/systemd: gone after a reboot even if this dies);
+  - routes speaker-bt through `type file` into a FIFO, then on to the usual mixer
+    (a file in /run that speaker-bt reads when a stream starts: gone after a reboot even if
+    this dies). A stream that is already playing is not tapped: stop it first;
   - records what arrives, stamping each read with the wall clock (when audio entered the mixer);
   - reads the card's buffer and period size (the queue in front of the DAC is modelled
     from them: dmix keeps its write pointer to itself);
   - answers UDP time pings so the PC can measure the clock offset.
-Then restores bluealsa-aplay and prints one JSON line with the stamps; the audio is left
+Then removes the tap and prints one JSON line with the stamps; the audio is left
 in /run/latmeter/tap.raw (S16_LE stereo 44.1 kHz) for the PC to fetch.
 
 usage: sudo python3 latency-tap.py SECS [PORT]
 """
-import json, os, select, signal, socket, struct, subprocess, sys, threading, time
+import json, os, select, signal, socket, struct, sys, threading, time
 
 SECS = float(sys.argv[1])
 PORT = int(sys.argv[2]) if len(sys.argv) > 2 else 55123
 DIR = "/run/latmeter"
 FIFO, RAW = DIR + "/tap.fifo", DIR + "/tap.raw"
 ALSA_CONF = "/etc/alsa/conf.d/99-latmeter.conf"
-DROPIN_DIR = "/run/systemd/system/bluealsa-aplay.service.d"
-DROPIN = DROPIN_DIR + "/zz-latmeter.conf"
+DEVICE = "/run/speaker-bt-device"
 stop = threading.Event()
 
 
@@ -56,20 +56,16 @@ pcm.latmeter_tap {{
 	slave.pcm "latmeter_file"
 }}
 """)
-    os.makedirs(DROPIN_DIR, exist_ok=True)
-    with open(DROPIN, "w") as f:
-        f.write("[Service]\nExecStart=\nExecStart=/usr/bin/bluealsa-aplay -S --pcm=latmeter_tap "
-                "--volume=${BT_VOLUME} --mixer-device=${BT_MIXER_DEVICE} --mixer-name=${BT_MIXER_NAME}\n")
+    with open(DEVICE, "w") as f:
+        f.write("latmeter_tap")
 
 
 def restore():
-    for p in (DROPIN, ALSA_CONF):
+    for p in (DEVICE, ALSA_CONF):
         try:
             os.unlink(p)
         except FileNotFoundError:
             pass
-    subprocess.run(["systemctl", "daemon-reload"])
-    subprocess.run(["systemctl", "restart", "bluealsa-aplay"])
 
 
 def reader(chunks):
@@ -136,8 +132,6 @@ def main():
                threading.Thread(target=pinger, daemon=True)]
         for t in ths:
             t.start()
-        subprocess.run(["systemctl", "daemon-reload"], check=True)
-        subprocess.run(["systemctl", "restart", "bluealsa-aplay"], check=True)
         log("READY")
         hw = hw_params(card_status_path())
         time.sleep(SECS)
