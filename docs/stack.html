@@ -338,6 +338,7 @@ pre,.scroll{overflow-x:auto}
 <p>The installer can safely be run again. On its first run it backs up the files it will start generating to <code>/root/speakerd-backup/</code>.</p>
 <div class="codehead"><h3>Commands</h3><button id="copy" type="button">Copy</button></div>
 <pre><code id="cmds">CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build -trimpath -ldflags="-s -w" -o deploy/speakerd .
+./build-bt.sh user@raspberrypi.local
 ./build-mpd.sh user@raspberrypi.local   # only when changing MPD
 scp -r deploy user@raspberrypi.local:speaker-deploy
 ssh user@raspberrypi.local sudo speaker-deploy/install.sh</code></pre>
@@ -370,7 +371,7 @@ $('parts-t').innerHTML=parts.map(r=>'<tr>'+r.map((c,i)=>i?`<td>${esc(c)}</td>`:`
 
 $('gen').innerHTML=['/etc/shairport-sync.conf','/etc/asound.conf','/etc/upmpdcli.conf','/etc/mpd.conf','end of /boot/firmware/config.txt'].map(f=>`<li><code>${esc(f)}</code></li>`).join('');
 
-const bars=(el,rows,max,unit,cls)=>{el.innerHTML=rows.map(([l,v,tip,c])=>`<div class="row" data-tip="${esc(tip||l+': '+v+' '+unit)}"><span class="lab">${esc(l)}</span><span class="track"><span class="bar ${c||cls||''}" style="display:block;width:${(v/max*100).toFixed(1)}%"></span></span><span class="v">${esc(v)} ${esc(unit)}</span></div>`).join('')};
+const bars=(el,rows,max,unit)=>{el.innerHTML=rows.map(([l,v,tip,c])=>`<div class="row" data-tip="${esc(tip||l+': '+v+' '+unit)}"><span class="lab">${esc(l)}</span><span class="track"><span class="bar ${c||''}" style="display:block;width:${(v/max*100).toFixed(1)}%"></span></span><span class="v">${esc(v)} ${esc(unit)}</span></div>`).join('')};
 
 const mem=[['mpd',17.5,'mpd: 17.5 MB. Only runs once a UPnP client connects'],['journald',17.1,'systemd-journald: 17.1 MB before the RAM-only log; now about 6 MB'],['shairport-sync',11.0],['speakerd',8.7,'speakerd: 8.7 MB while the web UI is open; 0 when idle'],['upmpdcli',6.5],['wpa_supplicant',4.7],['systemd',4.4,'systemd (PID 1): 4.4 MB'],['user systemd',3.2],['networkd',2.7,'systemd-networkd: 2.7 MB'],['udevd',2.6,'systemd-udevd: 2.6 MB'],['bluetoothd',2.1],['speaker-bt',1.6]];
 bars($('mem'),mem,18,'MB');
@@ -386,7 +387,7 @@ bars($('tl'),[['Root mounted',3.6],['Kernel done',5.6],['Generators done',7],['B
 const ports=[['80','Web UI (speakerd, opened by systemd)','LAN, no login'],['7000 + others','AirPlay 2 (shairport-sync)','LAN'],['49494','UPnP/DLNA renderer (upmpdcli)','LAN'],['6600','MPD control','localhost only'],['22','SSH, sshd started on connect','LAN'],['5353 UDP','mDNS (avahi)','LAN']];
 $('ports').innerHTML=ports.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
 
-const where=[['Source code, deploy scripts','pi-speaker folder on the PC (not a git repository)'],['Settings: the one file to edit','/etc/speaker/speaker.conf'],['Programs','/usr/local/bin/speakerd, /usr/local/bin/speaker-bt, /usr/local/bin/mpd'],['systemd units and drop-ins','/etc/systemd/system/ (speakerd.socket, upmpdcli, mpd, speaker-bt, speaker-bt-start)'],['Original configs backed up','/root/speakerd-backup/'],['Log settings','/etc/systemd/journald.conf.d/99-speaker-volatile.conf'],['Wi-Fi','/etc/wpa_supplicant/wpa_supplicant-wlan0.conf'],['AirPlay base install','~/pi-build.sh on the Pi']];
+const where=[['Source code, deploy scripts','pi-speaker folder on the PC (a git repository)'],['Settings: the one file to edit','/etc/speaker/speaker.conf'],['Programs','/usr/local/bin/speakerd, /usr/local/bin/speaker-bt, /usr/local/bin/mpd'],['systemd units and drop-ins','/etc/systemd/system/ (speakerd.socket, upmpdcli, mpd, speaker-bt, speaker-bt-start)'],['Original configs backed up','/root/speakerd-backup/'],['Log settings','/etc/systemd/journald.conf.d/99-speaker-volatile.conf'],['Wi-Fi','/etc/wpa_supplicant/wpa_supplicant-wlan0.conf'],['AirPlay base install','~/pi-build.sh on the Pi']];
 $('where').innerHTML=where.map(r=>`<tr><td>${esc(r[0])}</td><td><code>${esc(r[1])}</code></td></tr>`).join('');
 
 const know=[

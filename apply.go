@@ -38,8 +38,8 @@ var (
 var applyMu sync.Mutex
 
 type ApplyResult struct {
-	Changed        []string `json:"changed"`
-	RebootRequired bool     `json:"rebootRequired"`
+	Changed        []string
+	RebootRequired bool
 }
 
 func apply(c Config) (ApplyResult, error) {
@@ -49,8 +49,8 @@ func apply(c Config) (ApplyResult, error) {
 	if err := c.validate(); err != nil {
 		return r, err
 	}
-	write := func(path, content string, mode os.FileMode) bool {
-		changed, err := writeIfChanged(path, content, mode)
+	write := func(path, content string) bool {
+		changed, err := writeIfChanged(path, content, 0644)
 		if err != nil {
 			log.Printf("write %s: %v", path, err)
 		}
@@ -59,11 +59,11 @@ func apply(c Config) (ApplyResult, error) {
 		}
 		return changed
 	}
-	write(configPath, c.marshal(), 0644)
-	asound := write(asoundPath, asoundConf(c), 0644)
-	sp := write(shairportPath, shairportConf(c), 0644)
-	up := write(upmpdcliPath, upmpdcliConf(c), 0644)
-	mpd := write(mpdPath, mpdConf(c), 0644)
+	write(configPath, c.marshal())
+	asound := write(asoundPath, asoundConf(c))
+	sp := write(shairportPath, shairportConf(c))
+	up := write(upmpdcliPath, upmpdcliConf(c))
+	mpd := write(mpdPath, mpdConf(c))
 
 	boot, err := updateConfigTxt(c)
 	if err != nil {

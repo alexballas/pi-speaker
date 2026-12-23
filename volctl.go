@@ -20,7 +20,6 @@ var volCache = ctlCache{fd: -1, open: openCtl, maxAge: 30 * time.Second}
 
 type ctlCache struct {
 	mu     sync.Mutex
-	on     bool                           // set by serve; the CLI never caches
 	open   func(card string) (int, error) // opens and subscribes; a pipe in tests
 	maxAge time.Duration
 
@@ -36,9 +35,6 @@ type ctlCache struct {
 func (c *ctlCache) get(key string) (int, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if !c.on {
-		return 0, false
-	}
 	if c.fd >= 0 && c.key != key {
 		c.closeLocked()
 	}
@@ -103,7 +99,11 @@ const sndrvCtlIoctlSubscribeEvents = 3<<30 | 4<<16 | 'U'<<8 | 0x16
 // openCtl opens /dev/snd/controlC<N> for the card id (via the /proc/asound/<id> link),
 // non-blocking, and subscribes to its events.
 func openCtl(card string) (int, error) {
-	fd, err := openCtlDev(card, syscall.O_RDONLY|syscall.O_NONBLOCK)
+	link, err := os.Readlink(procRoot + "/asound/" + card)
+	if err != nil || !strings.HasPrefix(link, "card") {
+		return -1, fmt.Errorf("unknown card %q", card)
+	}
+	fd, err := syscall.Open("/dev/snd/controlC"+strings.TrimPrefix(link, "card"), syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 	if err != nil {
 		return -1, err
 	}
@@ -113,24 +113,6 @@ func openCtl(card string) (int, error) {
 		return -1, e
 	}
 	return fd, nil
-}
-
-// ctlCardNumber resolves a card id ("Device") to its number via /proc/asound/<id>.
-func ctlCardNumber(card string) (string, error) {
-	link, err := os.Readlink(procRoot + "/asound/" + card)
-	if err != nil || !strings.HasPrefix(link, "card") {
-		return "", fmt.Errorf("unknown card %q", card)
-	}
-	return strings.TrimPrefix(link, "card"), nil
-}
-
-// openCtlDev opens the card's control device with the given flags.
-func openCtlDev(card string, flags int) (int, error) {
-	n, err := ctlCardNumber(card)
-	if err != nil {
-		return -1, err
-	}
-	return syscall.Open("/dev/snd/controlC"+n, flags|syscall.O_CLOEXEC, 0)
 }
 
 // ctlEventSize is sizeof(struct snd_ctl_event): int type, then a union of 60 bytes and

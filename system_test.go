@@ -133,7 +133,7 @@ Simple mixer control 'Auto Gain Control',0
 func TestVolCache(t *testing.T) {
 	var w *os.File
 	opens := 0
-	c := ctlCache{fd: -1, maxAge: time.Minute, on: true, open: func(card string) (int, error) {
+	c := ctlCache{fd: -1, maxAge: time.Minute, open: func(card string) (int, error) {
 		opens++
 		r, wr, err := os.Pipe()
 		if err != nil {
@@ -194,17 +194,11 @@ func TestVolCache(t *testing.T) {
 	if _, ok := c.get(k2); ok || opens != 3 {
 		t.Fatalf("no reopen: opens=%d", opens)
 	}
-	// Disabled (CLI): never caches, never opens.
-	d := ctlCache{fd: -1, open: c.open}
-	d.put(k, 1)
-	if _, ok := d.get(k); ok || opens != 3 {
-		t.Fatal("disabled cache was used")
-	}
 	syscall.Close(c.fd)
 }
 
 func TestVolCacheOpenFails(t *testing.T) {
-	c := ctlCache{fd: -1, maxAge: time.Minute, on: true, open: func(string) (int, error) { return -1, syscall.ENOENT }}
+	c := ctlCache{fd: -1, maxAge: time.Minute, open: func(string) (int, error) { return -1, syscall.ENOENT }}
 	c.put("a\x00b", 10)
 	if _, ok := c.get("a\x00b"); ok {
 		t.Fatal("cached without a control device")

@@ -122,13 +122,10 @@ func serve() error {
 	var last atomic.Int64
 	last.Store(time.Now().Unix())
 
-	// Caches that only the long-running server uses.
+	// A cache that only the long-running server uses.
 	conn, _ := systemBus()
 	btc.watch(conn)
-	volCache.mu.Lock()
-	volCache.on = true
-	volCache.mu.Unlock()
-	// Warm them up while the browser parses the page, but only once the page is sent: on one
+	// Warm the caches up while the browser parses the page, but only once the page is sent: on one
 	// core, warming up at start delays the page itself.
 	var warm sync.Once
 

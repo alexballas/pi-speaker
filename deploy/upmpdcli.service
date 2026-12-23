@@ -1,4 +1,4 @@
-# UPnP/DLNA + OpenHome renderer, a front-end to MPD. Replaces the package unit, which
+# UPnP/DLNA renderer, a front-end to MPD. Replaces the package unit, which
 # waits for network-online.target and so would put the Wi-Fi wait on the boot path.
 # Here the wait happens inside ExecStart: boot never waits for it and it costs no CPU.
 # MPD is started on demand through mpd.socket when upmpdcli first connects.

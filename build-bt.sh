@@ -6,8 +6,8 @@
 #   ./build-bt.sh user@raspberrypi.local     -> deploy/speaker-bt
 #   ./build-bt.sh test                       unit tests, on this PC
 #
-# The Pi needs libasound2-dev and libdbus-1-dev once (libsbc1 comes with bluez-alsa-utils or
-# on its own). The libraries are copied once; delete ~/.cache/pi-speaker-bt to refresh them.
+# The Pi needs libasound2-dev, libdbus-1-dev and libsbc1 once. The libraries are copied once;
+# delete ~/.cache/pi-speaker-bt to refresh them.
 set -eu
 PI=${1:?usage: build-bt.sh user@pi | test}
 HERE=$(cd "$(dirname "$0")" && pwd)

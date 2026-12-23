@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the speaker add-ons (UPnP/OpenHome renderer, Bluetooth A2DP sink, web UI) on top of
+# Install the speaker add-ons (UPnP/DLNA renderer, Bluetooth A2DP sink, web UI) on top of
 # the AirPlay 2 build from pi-build.sh. Run from this directory with sudo. Idempotent.
 set -eu
 cd "$(dirname "$0")"
@@ -102,7 +102,7 @@ rm -f /etc/modules-load.d/speaker-bluetooth.conf
 # A web UI still running the old binary would apply settings with the old code; the socket
 # starts the new one on the next request.
 systemctl stop speakerd.service 2>/dev/null || true
-# Pick up new binaries and drop-ins (interrupts Bluetooth playback for a moment).
+# Pick up new binaries (interrupts Bluetooth playback for a moment).
 systemctl try-restart speaker-bt.service mpd.service
 systemctl enable --now speakerd.socket
 /usr/local/bin/speakerd apply

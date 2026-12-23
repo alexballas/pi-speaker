@@ -199,7 +199,7 @@ func parsePct(out []byte) int {
 }
 
 // getVolume returns -1 when there is no usable control (no card, or softvol not created yet).
-// In serve, the value is reused until the card reports a control change (see volctl.go).
+// The value is reused until the card reports a control change (see volctl.go).
 func getVolume(c Config) int {
 	if c.Output == "" {
 		return -1

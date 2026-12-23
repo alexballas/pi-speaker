@@ -610,8 +610,8 @@ impl Daemon {
                 libc::pollfd { fd: w.fd, events: libc::POLLIN, revents: 0 },
                 libc::pollfd { fd: wake.as_raw_fd(), events: libc::POLLIN, revents: 0 },
             ];
-            if self.card.as_ref().is_some_and(|c| c.is_open()) {
-                fds.extend(self.card.as_ref().unwrap().poll_fds());
+            if let Some(c) = &self.card {
+                fds.extend(c.poll_fds());
             }
             let next = self.card_retry.into_iter().chain(self.volume_retry).chain(self.resume_at).min();
             let timeout = next.map_or(-1, |t| {

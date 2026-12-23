@@ -9,8 +9,8 @@ scheduler's own nanosecond count of time spent running tasks.
 """
 import glob, json, os, sys, time
 
-NAMES = {"shairport-sync", "nqptp", "upmpdcli", "mpd", "bluealsa", "bluealsa-aplay", "speakerd",
-         "btreg", "speaker-bt", "avahi-daemon", "bluetoothd", "systemd", "dbus-daemon", "systemd-journal",
+NAMES = {"shairport-sync", "nqptp", "upmpdcli", "mpd", "speakerd",
+         "speaker-bt", "avahi-daemon", "bluetoothd", "systemd", "dbus-daemon", "systemd-journal",
          "wpa_supplicant", "systemd-network", "systemd-udevd", "systemd-logind",
          "systemd-timesyn", "kworker"}
 HZ = os.sysconf("SC_CLK_TCK")

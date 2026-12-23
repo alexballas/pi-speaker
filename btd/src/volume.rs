@@ -118,12 +118,9 @@ impl Card {
         Ok((self.known != before).then_some(v))
     }
 
+    /// Empty while the mixer is not open.
     pub fn poll_fds(&self) -> Vec<libc::pollfd> {
         self.mixer.as_ref().and_then(|m| m.get().ok()).unwrap_or_default()
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.mixer.is_some()
     }
 }
 
