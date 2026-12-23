@@ -48,6 +48,10 @@ const PAIRING_WINDOW_SECS: u32 = 180;
 const VISIBLE_UNTIL: &str = "/run/speaker-bt-visible-until";
 /// A volume signal later than this is not the echo of our own change.
 const ECHO_TTL: Duration = Duration::from_secs(30);
+/// The devices with an audio connection, one BlueZ path per line.
+const CONNECTED: &str = "/var/lib/speaker/bt-connected";
+const STATE_DIR: &str = "/var/lib/speaker";
+const BUSY_TRIES: u32 = 20;
 const RESUME_WAIT: Duration = Duration::from_secs(2);
 const RESUME_TRIES: u8 = 4;
 const VOLUME_TRIES: u8 = 5;
@@ -106,6 +110,8 @@ struct Daemon {
     resume: Vec<String>,
     resume_tries: u8,
     resume_at: Option<Instant>,
+    /// What CONNECTED holds.
+    saved: String,
     events: mpsc::Sender<Event>,
     wake: Arc<UnixStream>,
     streams: u32,
@@ -126,6 +132,12 @@ fn set_prop<T: RefArg + 'static>(path: &str, iface: &str, name: &str, v: T) -> M
 /// "00:11:22:33:44:55" from a device or transport path, for the log.
 fn address(path: &str) -> String {
     path.split('/').find_map(|p| p.strip_prefix("dev_")).unwrap_or(path).replace('_', ":")
+}
+
+/// The device a transport belongs to: ".../dev_X/fd1" or ".../dev_X/sep2/fd1".
+fn device_path(transport: &str) -> &str {
+    let dev = transport.find("/dev_").map_or(0, |i| i + 1);
+    transport[dev..].find('/').map_or(transport, |i| &transport[..dev + i])
 }
 
 impl Daemon {
@@ -190,9 +202,18 @@ impl Daemon {
             ("Discoverable", boxed(false)),
             ("Pairable", boxed(false)),
         ] {
-            if let Err(e) = self.ask(call(&adapter, PROPS, "Set").append3(a, name, v)) {
+            // At boot the adapter is still powering up and answers "busy" for a moment. Not
+            // being pairable matters, so insist.
+            for left in (0..BUSY_TRIES).rev() {
+                let m = call(&adapter, PROPS, "Set").append3(a, name, Variant(v.0.box_clone()));
+                let Err(e) = self.ask(m) else { break };
+                if left > 0 && e.name() == Some("org.bluez.Error.Busy") {
+                    std::thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
                 // BlueZ often leaves the message empty: the error's name says more.
                 eprintln!("adapter: set {name}: {} {}", e.name().unwrap_or("failed"), e.message().unwrap_or(""));
+                break;
             }
         }
         let _ = std::fs::remove_file(VISIBLE_UNTIL);
@@ -200,30 +221,67 @@ impl Daemon {
         Ok(())
     }
 
-    /// Senders that stayed connected while this program restarted lost their audio
-    /// channel with the old endpoints, and do not look for new ones: connect it from here.
-    /// Close the old link first: many senders do that by themselves a few seconds later,
-    /// and a request that meets their disconnect hangs for 45 s.
+    /// Reconnects the senders that had an audio connection when this program last stopped
+    /// (a reboot, a power cut, an update): they do not come back by themselves after a clean
+    /// disconnect, or after their endpoint went away. One that disconnected before that is
+    /// not in the list. A link that is still up is closed first: many senders do that by
+    /// themselves a few seconds later, and a request that meets their disconnect hangs for
+    /// 45 s.
     fn find_resumable(&mut self) {
+        self.saved = std::fs::read_to_string(CONNECTED).unwrap_or_default();
         for (path, ifaces) in self.objects().unwrap_or_default() {
             let Some(d) = ifaces.get("org.bluez.Device1") else { continue };
-            let connected = prop_cast::<bool>(d, "Connected") == Some(&true);
+            let is = |k: &str| prop_cast::<bool>(d, k) == Some(&true);
             let sender = prop_cast::<Vec<String>>(d, "UUIDs").is_some_and(|u| u.iter().any(|u| u == SOURCE_UUID));
-            if connected && sender {
-                self.resume.push(path.to_string());
+            let (connected, saved) = (is("Connected"), is("Paired") && self.saved.lines().any(|l| l == &*path));
+            if !sender || !(connected || saved) {
+                continue;
+            }
+            self.resume.push(path.to_string());
+            if connected {
+                self.send(call(&path, "org.bluez.Device1", "Disconnect"), Pending::Resume(path.to_string()));
             }
         }
         self.resume_tries = RESUME_TRIES;
-        for path in self.resume.clone() {
-            self.send(call(&path, "org.bluez.Device1", "Disconnect"), Pending::Resume(path));
+        if !self.resume.is_empty() && !self.resuming() {
+            self.resume_at = Some(Instant::now());
         }
+    }
+
+    fn resuming(&self) -> bool {
+        self.pending.values().any(|p| matches!(p, Pending::Resume(_)))
+    }
+
+    /// Keeps the list for find_resumable; written only when it changes.
+    fn save_connected(&mut self) {
+        let mut l: Vec<&str> = self.transports.keys().map(|p| device_path(p)).chain(self.resume.iter().map(|p| p.as_str())).collect();
+        l.sort_unstable();
+        l.dedup();
+        let text: String = l.iter().map(|p| format!("{p}\n")).collect();
+        if text == self.saved {
+            return;
+        }
+        let tmp = format!("{CONNECTED}.tmp");
+        let r = std::fs::create_dir_all(STATE_DIR)
+            .and_then(|_| std::fs::write(&tmp, &text))
+            .and_then(|_| std::fs::rename(&tmp, CONNECTED));
+        if let Err(e) = r {
+            eprintln!("{CONNECTED}: {e}");
+        }
+        self.saved = text;
     }
 
     fn resume(&mut self) {
         let have: Vec<String> = self.transports.values().map(|t| t.device.clone()).collect();
         self.resume.retain(|p| !have.contains(&address(p)));
         self.resume_at = None;
-        if self.resume.is_empty() || self.resume_tries == 0 {
+        if self.resume_tries == 0 {
+            for p in std::mem::take(&mut self.resume) {
+                println!("{}: not reachable, no longer trying", address(&p));
+            }
+        }
+        self.save_connected();
+        if self.resume.is_empty() {
             return;
         }
         self.resume_tries -= 1;
@@ -282,6 +340,7 @@ impl Daemon {
             (ENDPOINT, "ClearConfiguration") => {
                 if let Some(p) = m.get1::<Path>() {
                     self.forget(&p);
+                    self.save_connected();
                 }
             }
             (ENDPOINT, "Release") => {}
@@ -319,6 +378,8 @@ impl Daemon {
             volume_tries: 0,
             echoes: vec![],
         });
+        self.resume.retain(|p| p != device_path(&path)); // it is back
+        self.save_connected();
         if let Some(state) = prop_cast::<String>(&p, "State").cloned() {
             self.transport_state(&path, &state);
         }
@@ -396,7 +457,10 @@ impl Daemon {
                 if let Some(e) = err {
                     eprintln!("{}: reconnect audio: {e}", address(&path));
                 }
-                self.resume_at = Some(Instant::now() + RESUME_WAIT);
+                // With several senders, wait for every answer before trying again.
+                if !self.resuming() {
+                    self.resume_at = Some(Instant::now() + RESUME_WAIT);
+                }
             }
             Pending::Other(what) => {
                 if let Some(e) = err {
@@ -610,6 +674,7 @@ fn main() -> Result<(), Error> {
         resume: vec![],
         resume_tries: 0,
         resume_at: None,
+        saved: String::new(),
         events: tx,
         wake: Arc::new(wake_w),
         streams: 0,
@@ -617,4 +682,18 @@ fn main() -> Result<(), Error> {
     d.setup(&cfg)?;
     println!("ready, not visible");
     d.run(wake_r, rx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths() {
+        let d = "/org/bluez/hci0/dev_00_11_22_33_44_55";
+        for p in [d.to_string(), format!("{d}/fd3"), format!("{d}/sep11/fd12")] {
+            assert_eq!(device_path(&p), d);
+            assert_eq!(address(&p), "00:11:22:33:44:55");
+        }
+    }
 }

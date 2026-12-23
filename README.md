@@ -249,8 +249,10 @@ agent in `speakerd`.
 | Delay report | The measured delay is set as the transport's `Delay` | Senders that use it can keep video in sync. |
 
 Each stream logs one line when it ends (packets, losses, gaps, underruns, lowest reserve);
-`SPEAKER_BT_DEBUG=1` in the unit logs the level every 3 s. When `speaker-bt` restarts, it
-reconnects the senders that were connected (~7 s).
+`SPEAKER_BT_DEBUG=1` in the unit logs the level every 3 s. After a restart of
+`speaker-bt` or a reboot, it calls back the senders that were connected when it stopped
+(`/var/lib/speaker/bt-connected`), a few times and then no more; one that disconnected by
+itself before that is left alone.
 
 `tools/latency-meter.py` measures the delay end to end: it plays tone bursts to the speaker
 from a PipeWire PC and finds each one in the PC's sink monitor and, through a temporary ALSA
