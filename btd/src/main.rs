@@ -53,7 +53,10 @@ const CONNECTED: &str = "/var/lib/speaker/bt-connected";
 const STATE_DIR: &str = "/var/lib/speaker";
 const BUSY_TRIES: u32 = 20;
 const RESUME_WAIT: Duration = Duration::from_secs(2);
-const RESUME_TRIES: u8 = 4;
+const RESUME_TRIES: u8 = 6;
+/// A call the sender misses fails after 5.1 s (the page timeout), but BlueZ only says so ~40 s
+/// later. A connection takes up to 1.5 s more.
+const RESUME_LIMIT: Duration = Duration::from_secs(8);
 const VOLUME_TRIES: u8 = 5;
 const VOLUME_RETRY: Duration = Duration::from_secs(2);
 const MIXER_RETRY: Duration = Duration::from_secs(5);
@@ -110,6 +113,8 @@ struct Daemon {
     resume: Vec<String>,
     resume_tries: u8,
     resume_at: Option<Instant>,
+    /// When to give up on the calls under way.
+    resume_until: Option<Instant>,
     /// What CONNECTED holds.
     saved: String,
     events: mpsc::Sender<Event>,
@@ -285,9 +290,20 @@ impl Daemon {
             return;
         }
         self.resume_tries -= 1;
+        self.resume_until = Some(Instant::now() + RESUME_LIMIT);
         for path in self.resume.clone() {
             println!("{}: reconnect audio", address(&path));
             self.send(call(&path, "org.bluez.Device1", "ConnectProfile").append1(SOURCE_UUID), Pending::Resume(path));
+        }
+    }
+
+    /// Ends calls that take too long: Disconnect makes BlueZ answer them, and resume() follows.
+    fn resume_timeout(&mut self) {
+        self.resume_until = None;
+        if self.resuming() {
+            for path in self.resume.clone() {
+                self.send(call(&path, "org.bluez.Device1", "Disconnect"), Pending::Resume(path));
+            }
         }
     }
 
@@ -593,6 +609,9 @@ impl Daemon {
             if self.resume_at.is_some_and(|t| Instant::now() >= t) {
                 self.resume();
             }
+            if self.resume_until.is_some_and(|t| Instant::now() >= t) {
+                self.resume_timeout();
+            }
             if self.volume_retry.is_some_and(|t| Instant::now() >= t) {
                 self.volume_retry = None;
                 if let Some(v) = self.card_do(|c| c.get()) {
@@ -613,7 +632,7 @@ impl Daemon {
             if let Some(c) = &self.card {
                 fds.extend(c.poll_fds());
             }
-            let next = self.card_retry.into_iter().chain(self.volume_retry).chain(self.resume_at).min();
+            let next = self.card_retry.into_iter().chain(self.volume_retry).chain(self.resume_at).chain(self.resume_until).min();
             let timeout = next.map_or(-1, |t| {
                 t.saturating_duration_since(Instant::now()).as_millis() as i32 + 1
             });
@@ -674,6 +693,7 @@ fn main() -> Result<(), Error> {
         resume: vec![],
         resume_tries: 0,
         resume_at: None,
+        resume_until: None,
         saved: String::new(),
         events: tx,
         wake: Arc::new(wake_w),
