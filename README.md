@@ -4,17 +4,18 @@ Turn a **Raspberry Pi Zero W** and a USB sound card (or an I2S DAC) into a wirel
 that plays from **AirPlay 2**, **UPnP/DLNA** and **Bluetooth**, all at once, through one
 mixer, with one volume control, and a small web page to set it up.
 
-It is built for the Zero W's limits (one ARMv6 core, 426 MB of RAM, Wi-Fi and Bluetooth
-on one chip): about **100 MB of RAM in use**, **~7% CPU when idle** and **~25% while
-Bluetooth plays**, the web UI costs nothing until it is opened, the receivers start after
-Wi-Fi rather than on the boot path, and Bluetooth plays about **128 ms** after a PipeWire
-laptop sends it (see [Bluetooth latency](#bluetooth-latency) and [Performance](#performance)).
+It is built for the Zero W's limits (one ARMv6 core, 512 MB of RAM, Wi-Fi and Bluetooth
+on one chip): under **100 MB of RAM in use**, **~7% CPU when idle** and **~25% while
+Bluetooth plays**, the web UI costs nothing until it is opened, the sound
+card is usable **13 s** and Wi-Fi **17 s** after the kernel starts, and Bluetooth plays about **128 ms** after a PipeWire
+laptop sends it (see [Boot time](#boot-time), [Bluetooth latency](#bluetooth-latency) and
+[Performance](#performance)).
 
 ```mermaid
 flowchart LR
-  A["iPhone / Mac"] -- "AirPlay 2" --> S["shairport-sync<br/>+ nqptp"]
-  D["DLNA app / TV"] -- "UPnP :49494" --> U["upmpdcli → MPD<br/>(minimal build)"]
-  P["Phone / laptop"] -- "A2DP" --> B["speaker-bt<br/>(Rust)"]
+  A["iPhone / Mac"] -- "AirPlay 2" --> S["shairport-sync<br/>+ nqptp<br/>(slim FFmpeg libs)"]
+  D["DLNA app / TV"] -- "UPnP :49494" --> U["upmpdcli → MPD<br/>(minimal build,<br/>soxr to 44.1 kHz)"]
+  P["Phone / laptop"] -- "A2DP" --> B["speaker-bt<br/>(Rust: pairing, SBC,<br/>volume)"]
   W["Browser"] -- "HTTP :80" --> K["speakerd serve<br/>(Go web UI)"]
   S --> X["ALSA dmix<br/>44.1 kHz"]
   U --> X
@@ -40,7 +41,7 @@ flowchart LR
   times, temperature and uptime.
 - **One settings file.** `/etc/speaker/speaker.conf` is the only thing to edit; every
   service config is generated from it.
-- **Low-latency Bluetooth** for any sender and sample rate, without dropouts, and the
+- **Low-latency Bluetooth** for any sender and sample rate, with only rare short gaps, and the
   real delay is reported to the sender (see [Bluetooth latency](#bluetooth-latency)).
 - **Light.** The web UI is socket-activated and exits after 3 idle minutes; the AirPlay
   daemons are patched not to poll when idle; our own MPD build (static, audio-only FFmpeg)
@@ -53,7 +54,7 @@ flowchart LR
 |---|---|
 | Board | Raspberry Pi Zero W (tuned for it; `speakerd` is built for ARMv6) |
 | OS | Raspberry Pi OS Lite, Debian 13 "trixie" |
-| Network | Wi-Fi managed by `systemd-networkd` + `wpa_supplicant@wlan0`, set up by `deploy/os-setup.sh` (the receivers wait for `wlan0` with `systemd-networkd-wait-online`) |
+| Network | Wi-Fi managed by `systemd-networkd` + `wpa_supplicant@wlan0`, set up by `deploy/os-setup.sh` (boot never waits for Wi-Fi; only upmpdcli waits for the `wlan0` address, inside its own unit) |
 | Audio | A USB sound card, or a supported I2S DAC (HiFiBerry, IQaudIO, JustBoom, Allo Boss, MAX98357A, Google Voice HAT) |
 | To build | A Linux PC with Go ≥ 1.24, Rust with the `arm-unknown-linux-gnueabihf` target, clang and rsync; for MPD also lld (fetched by the script), llvm-ar/nm/ranlib, meson, ninja, make, gpg. The Pi needs the header packages listed at the top of `build-mpd.sh` and `build-bt.sh` |
 
@@ -320,7 +321,7 @@ again: 36.7 → **26–27.5 s**, and before, it could only play once the sound c
   udev gets to it.
 - `rpi-swap-generator` (a shell script) took ~3.4 s before any unit could start, and its
   zram swap sat on the path to `local-fs.target`. Masked: no swap, which is fine at
-  ~110 MB in use.
+  under 100 MB in use.
 - udev coldplug cost ~10 s of CPU on the single core, and the sound card came last. The
   replay ran before the sound and Wi-Fi drivers had loaded, so those two were queued behind
   575 events, most of them for virtual consoles, RAM disks and kernel bookkeeping. Now the
@@ -363,7 +364,8 @@ again: 36.7 → **26–27.5 s**, and before, it could only play once the sound c
 
 Measured with all three receivers enabled (PSS): MPD 5 MB idle, shairport-sync 4 MB,
 upmpdcli 6.5 MB, `speaker-bt` 1.6 MB, the web UI 0 MB until it is
-opened. In total about 100 MB of 474 MB in use.
+opened. In total under 100 MB of 474 MB in use (the firmware
+and kernel keep the rest of the 512).
 
 ### Web UI
 
@@ -378,7 +380,7 @@ change (`alsa-restore.service` also stores it at a clean shutdown).
 
 ## Performance
 
-Before and after this version, measured on the Zero W with `tools/bench/bench.sh` from a
+Before and after the first round of tuning (still with the BlueALSA stack), measured on the Zero W with `tools/bench/bench.sh` from a
 PipeWire laptop (USB card, all receivers on):
 
 | | Before | After |
@@ -399,7 +401,9 @@ PipeWire laptop (USB card, all receivers on):
 | Bluetooth volume drag: overruns / underruns | 758 / 21 | **0 / 0** |
 | Boot (kernel + userspace) | 26.2 s | **24.0 s** |
 
-Since then `speaker-bt` has replaced the BlueALSA stack. Same Zero W and card, 48 kHz pink
+Since then boot has become faster again ([Boot time](#boot-time)), DLNA converts with soxr
+(better sound for 8–9 points more CPU on files that are not 44.1 kHz, see
+[Why our own MPD](#why-our-own-mpd)), and `speaker-bt` has replaced the BlueALSA stack. Same Zero W and card, 48 kHz pink
 noise from a PipeWire PC (CPU from the scheduler's nanosecond counters; the kernel's tick
 counters, used above, misjudge short bursts of work by several points):
 
@@ -427,7 +431,7 @@ dropout soak) and `tools/bench/compare.py BEFORE AFTER` prints the table.
 | `volctl.go` | Volume cache, dropped on the card's control events |
 | `btd/` | `speaker-bt`, the Bluetooth receiver (Rust): `main.rs` BlueZ and D-Bus, `audio.rs` buffer and playback, `resample.rs`, `sbc.rs`, `volume.rs` |
 | `build-bt.sh` | Cross-compiles `speaker-bt`; `build-bt.sh test` runs its unit tests |
-| `build-mpd.sh` | Cross-compiles the minimal MPD with a static, audio-only FFmpeg |
+| `build-mpd.sh` | Cross-compiles the minimal MPD with a static, audio-only FFmpeg, and the slim FFmpeg libraries for shairport-sync (`deploy/av/`) |
 | `pi-build.sh`, `patches/` | Builds nqptp and shairport-sync (AirPlay 2) on the Pi, pinned and patched |
 | `deploy/` | `os-setup.sh` (base OS), `install.sh`, `boot-tune.sh`, systemd units and drop-ins, MPD and FFmpeg binary target |
 | `tools/` | `latency-meter.py` (end-to-end Bluetooth latency), `bench/` (before/after benchmark) |
