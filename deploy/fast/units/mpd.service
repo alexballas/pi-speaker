@@ -1,0 +1,20 @@
+# ../../mpd.service without the wait for sound.target.
+[Unit]
+Description=Music Player Daemon (player for upmpdcli)
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+Requires=mpd.socket
+After=mpd.socket
+
+[Service]
+Type=notify
+User=mpd
+Group=audio
+ExecStart=/usr/local/bin/mpd --systemd /etc/mpd.conf
+Restart=on-failure
+RestartSec=2
+# Real-time priority for MPD's output and ALSA I/O threads (MPD requests FIFO 40 itself, with
+# SCHED_RESET_ON_FORK): the dmix buffer is only 27 ms. Below Bluetooth's 50. Same as upstream's unit.
+LimitRTPRIO=40
+LimitRTTIME=infinity

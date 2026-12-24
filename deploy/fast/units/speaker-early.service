@@ -1,0 +1,14 @@
+# The work itself starts before systemd, see ../init.
+[Unit]
+Description=Sound card, Wi-Fi and its first address
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+After=shairport-sync.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/speaker-boot/early wait
+# The volume was restored there; alsa-restore.service does not run when udev is not involved.
+ExecStop=-/usr/sbin/alsactl -L -E HOME=/run/alsa -E XDG_RUNTIME_DIR=/run/alsa/runtime store

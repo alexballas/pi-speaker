@@ -1,0 +1,11 @@
+# What the speaker needs, and nothing else; init boots into it. Its units do not wait for
+# sysinit.target, and the rest of the system (multi-user.target) starts after them
+# (speaker-rest.service). init adds the receivers that are enabled.
+#
+# systemd loads every unit that a loaded unit mentions, about 7 ms each on the Zero W. Keep the
+# mentions few: one After=sound.target or sysinit.target here brings in 140 more units (1.2 s).
+[Unit]
+Description=Speaker (AirPlay, DLNA, Bluetooth)
+Wants=systemd-journald.socket systemd-journald-dev-log.socket
+Wants=dbus.socket dbus.service avahi-daemon.socket avahi-daemon.service
+Wants=wpa_supplicant@wlan0.service speaker-early.service speaker-rest.service

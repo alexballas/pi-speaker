@@ -1,0 +1,18 @@
+# Replaces the unit that nqptp's "make install" writes: no wait for network-online.target, and
+# a user of its own instead of DynamicUser= (0.2 s of sandbox set-up on the Zero W).
+[Unit]
+Description=NQPTP -- Not Quite PTP
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target shairport-sync.service
+
+[Service]
+ExecStart=/usr/local/bin/nqptp
+User=nqptp
+NoNewPrivileges=yes
+LimitRTPRIO=6
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+
+[Install]
+WantedBy=multi-user.target

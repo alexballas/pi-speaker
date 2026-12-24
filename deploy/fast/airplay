@@ -1,0 +1,10 @@
+#!/bin/sh
+# ExecStartPost of shairport-sync: "started" means listening (port 7000), so what is ordered
+# after it (Bluetooth, DLNA) does not compete with it for the one core. Gives up after ~6 s.
+n=0
+while [ $n -lt 60 ]; do
+	while read -r _ local _ state _; do
+		case $local$state in *:1B580A) exit 0 ;; esac
+	done < /proc/net/tcp6
+	n=$((n + 1)); sleep 0.1
+done

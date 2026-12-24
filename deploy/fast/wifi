@@ -1,0 +1,15 @@
+#!/bin/sh
+# Start wpa_supplicant for wlan0, once: before systemd (from speaker-boot-early) or as
+# ExecStart of wpa_supplicant@wlan0.service. In the unit, one that already runs is moved into
+# the unit's cgroup, so systemd supervises it like any other service (Type=forking, PIDFile=).
+R=/run/speaker-boot; P=$R/wpa_supplicant.pid
+mkdir -p $R
+if ! mkdir $R/wpa-started 2>/dev/null && [ -n "${INVOCATION_ID:-}" ]; then
+	n=0; until [ -s $P ] || [ $n -ge 100 ]; do n=$((n + 1)); sleep 0.1; done
+	if read -r pid < $P && [ -d "/proc/$pid" ]; then
+		IFS=: read -r _ _ cg < /proc/self/cgroup
+		echo "$pid" > "/sys/fs/cgroup$cg/cgroup.procs" && exit 0
+	fi
+fi
+until [ -e /sys/class/net/wlan0 ]; do sleep 0.1; done
+exec /usr/sbin/wpa_supplicant -B -s -P $P -c /etc/wpa_supplicant/wpa_supplicant-wlan0.conf -i wlan0

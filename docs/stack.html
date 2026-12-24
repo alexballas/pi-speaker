@@ -288,8 +288,8 @@ pre,.scroll{overflow-x:auto}
 
 <section class="band mist" id="boot">
 <div class="wrap">
-<h2>Boot: on Wi-Fi 17 s after the kernel starts</h2>
-<p>Times since the kernel started. The Zero has one core, so whatever loads early delays everything else: the sound card, Wi-Fi and Bluetooth go first, and what a speaker does not need while booting is left out or starts later.</p>
+<h2>Boot: AirPlay answers 7 s after the kernel starts</h2>
+<p>Times since the kernel started. The Zero has one core, so whatever loads early delays everything else. In the fast boot the speaker starts first, partly before systemd, and the rest of the system after it. <a href="boot.html">Boot sequence: what starts what</a></p>
 <div class="grid2">
 <div>
 <h3>Milestones today</h3>
@@ -299,7 +299,7 @@ pre,.scroll{overflow-x:auto}
 <h3>Before and after <code>boot-tune.sh</code></h3>
 <div id="ba"></div>
 <div class="key"><span><i style="background:var(--grey)"></i>before</span><span><i style="background:var(--deep)"></i>after</span></div>
-<p class="note">The Wi-Fi and sound card times before were already measured with parts of the tuning applied. Measured without SSH polling during boot, which skews numbers on one core.</p>
+<p class="note">Before: the first version, for Wi-Fi and the sound card already with parts of the tuning. Measured without SSH polling during boot, which skews numbers on one core.</p>
 </div>
 </div>
 </div>
@@ -380,14 +380,14 @@ bars($('sys'),[['Total',474,'RAM Linux can use: 474 of 512 MB','was'],['Programs
 const pairs=(el,groups,unit)=>{el.innerHTML=groups.map(([h,a,b,max])=>`<div class="pair"><h3>${esc(h)}</h3><div class="rows" style="margin-top:4px"></div></div>`).join('');
  [...el.querySelectorAll('.rows')].forEach((r,i)=>{const [h,a,b,max,u,la,lb]=groups[i];bars(r,[[la||'before',a,`${h}, ${la||'before'}: ${a} ${u||unit}`,'was thin'],[lb||'after',b,`${h}, ${lb||'after'}: ${b} ${u||unit}`,'thin']],max,u||unit)})};
 pairs($('mpd'),[['Time to start',19,1.3,20,'s','Debian','ours'],['Memory at rest (RSS)',46,11,50,'MB','Debian','ours']]);
-pairs($('ba'),[['systemd userspace',28.9,14.7,50],['Sound card usable',35.6,12.9,50],['Wi-Fi address',27.5,16.6,50],['Bluetooth ready',50,23.1,50]],'s');
+pairs($('ba'),[['Sound card usable',35.6,3.8,50],['Wi-Fi address',27.5,5.0,50],['Bluetooth ready',50,10.2,50]],'s');
 
-bars($('tl'),[['Kernel done',2.4],['Sound card usable',12.9],['Wi-Fi address',16.6,'Wi-Fi address: AirPlay answers from here'],['Boot finished',17.1,'Boot finished: 2.4 s kernel + 14.7 s userspace'],['DLNA player',22.0],['Bluetooth ready',23.1]],40,'s');
+bars($('tl'),[['Sound card usable',3.8],['Wi-Fi address',5.0],['AirPlay answers',6.8],['DLNA player',9.8],['Bluetooth ready',10.2],['Rest of the system',20.0,'Rest of the system: journal, udev, networkd, cron, SSH']],40,'s');
 
 const ports=[['80','Web UI (speakerd, opened by systemd)','LAN, no login'],['7000 + others','AirPlay 2 (shairport-sync)','LAN'],['49494','UPnP/DLNA renderer (upmpdcli)','LAN'],['6600','MPD control','localhost only'],['22','SSH, sshd started on connect','LAN'],['5353 UDP','mDNS (avahi)','LAN']];
 $('ports').innerHTML=ports.map(r=>`<tr><td><b>${esc(r[0])}</b></td><td>${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
 
-const where=[['Source code, deploy scripts','pi-speaker folder on the PC (a git repository)'],['Settings: the one file to edit','/etc/speaker/speaker.conf'],['Programs','/usr/local/bin/speakerd, /usr/local/bin/speaker-bt, /usr/local/bin/mpd; AirPlay\'s FFmpeg libraries in /usr/local/lib/speaker-av'],['systemd units and drop-ins','/etc/systemd/system/ (speakerd.socket, upmpdcli, mpd, speaker-bt, speaker-bt-start)'],['Original configs backed up','/root/speakerd-backup/'],['Log settings','/etc/systemd/journald.conf.d/99-speaker-volatile.conf'],['Wi-Fi','/etc/wpa_supplicant/wpa_supplicant-wlan0.conf'],['AirPlay base install','~/pi-build.sh on the Pi']];
+const where=[['Source code, deploy scripts','pi-speaker folder on the PC (a git repository)'],['Settings: the one file to edit','/etc/speaker/speaker.conf'],['Programs','/usr/local/bin/speakerd, /usr/local/bin/speaker-bt, /usr/local/bin/mpd; AirPlay\'s FFmpeg libraries in /usr/local/lib/speaker-av'],['systemd units and drop-ins','/etc/systemd/system/ (speakerd.socket, upmpdcli, mpd, speaker-bt, speaker-bt-start)'],['Fast boot','/usr/local/lib/speaker-boot; switched on by init= in /boot/firmware/cmdline.txt'],['Original configs backed up','/root/speakerd-backup/'],['Log settings','/etc/systemd/journald.conf.d/99-speaker-volatile.conf'],['Wi-Fi','/etc/wpa_supplicant/wpa_supplicant-wlan0.conf'],['AirPlay base install','~/pi-build.sh on the Pi']];
 $('where').innerHTML=where.map(r=>`<tr><td>${esc(r[0])}</td><td><code>${esc(r[1])}</code></td></tr>`).join('');
 
 const know=[

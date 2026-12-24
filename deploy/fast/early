@@ -1,0 +1,54 @@
+#!/bin/sh
+# Drivers, sound card, Wi-Fi and its first address. init starts it before systemd;
+# speaker-early.service then waits for it ("wait"), or runs it if that did not happen. It is
+# also udhcpc's event script. systemd-networkd takes the address over later without a break
+# (same lease; KeepConfiguration=static).
+R=/run/speaker-boot D=/usr/local/lib/speaker-boot
+case ${1:-} in
+bound|renew)
+	ip addr replace "$ip/$mask" brd "${broadcast:-+}" dev "$interface"
+	[ -z "${router:-}" ] || ip route replace default via "${router%% *}" dev "$interface" proto dhcp metric 1024
+	: > $R/online
+	exec busybox arping -q -U -c 1 -w 1 -I "$interface" "$ip" ;;
+deconfig|nak|leasefail) exit 0 ;;
+wait)
+	if [ -e $R/early ]; then
+		# Without Wi-Fi the boot goes on after ~12 s; networkd gets the address when it is back.
+		n=0; until [ -e $R/online ] || [ $n -ge 100 ]; do n=$((n + 1)); busybox sleep 0.1; done
+		exit 0
+	fi ;;
+esac
+export PATH=/usr/local/sbin:/usr/sbin:/usr/bin
+mkdir -p $R; : > $R/early
+[ -n "${INVOCATION_ID:-}" ] || exec > /dev/kmsg 2>&1 # started before systemd: log to the kernel's log
+# The uncompressed copies (see modules), or the system's modules.
+read -r K < /proc/sys/kernel/osrelease
+load() {
+	[ -e "$D/kmod/lib/modules/$K/modules.dep.bin" ] && modprobe -d $D/kmod -ab "$@" && return
+	modprobe -ab "$@"
+}
+load brcmfmac brcmfmac-cyw
+{
+	m=$(grep -v '^#' /etc/modules-load.d/speaker-sound.conf) && load $m
+	$D/sound
+} &
+$D/wifi
+# The Bluetooth controller's firmware upload takes ~1 s, mostly waiting.
+[ ! -L /etc/systemd/system/multi-user.target.wants/speaker-bt-start.service ] || load hci_uart uinput &
+# networkd must not remove the address that is set here before it runs.
+for f in /etc/systemd/network/*.network; do
+	grep -qx Name=wlan0 "$f" || continue
+	f=/run/systemd/network/${f##*/}.d
+	mkdir -p "$f"; printf '[Network]\nKeepConfiguration=static\n' > "$f/speaker-boot.conf"
+done
+n=0 s=
+until read -r s < /sys/class/net/wlan0/operstate && [ "$s" = up ]; do
+	n=$((n + 1))
+	case $n in
+	50|80|110) wpa_cli -i wlan0 scan >/dev/null ;; # the first scan can miss the access point
+	600) exit 0 ;;                                 # ~35 s: networkd does it from here
+	esac
+	busybox sleep 0.05
+done 2>/dev/null
+iw dev wlan0 set power_save off
+exec busybox udhcpc -f -q -t 15 -T 1 -A 1 -i wlan0 -s "$0"

@@ -1,0 +1,10 @@
+# Only in a test boot (boot-tune.sh --try): back to the normal boot if Wi-Fi does not come up.
+[Unit]
+Description=End a test boot without Wi-Fi
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+After=speaker-rest.service
+
+[Service]
+ExecStart=/bin/sh -c 'sleep 180; ip -4 addr show wlan0 | grep -q " inet " || exec systemctl reboot'

@@ -1,6 +1,8 @@
 #!/bin/sh
 # Boot-time tuning for the Pi Zero W speaker (separate from install.sh because it
 # changes system-wide behaviour). Run with sudo, then reboot. "--undo" reverts it.
+# "--try" only prepares one test boot with the fast boot (last item below): it changes nothing
+# that a normal boot uses, and any boot after the test is a normal one.
 #
 # - Masks systemd generators that do nothing useful here. rpi-swap-generator alone is a
 #   shell script that took ~3.4 s per boot, and the zram swap it sets up sat on the path
@@ -27,6 +29,11 @@
 # - Zero W only: skips two kernel tracing initcalls (1.8 s of the 4.2 s kernel start; kprobe
 #   events and enum names in traces are lost) and reboots 10 s after a kernel panic.
 # - gpu_mem=16: the small GPU firmware, and 44 MB more RAM.
+# - The fast boot (fast/), if Wi-Fi is set up as os-setup.sh does it, with DHCP: starts drivers,
+#   sound card and Wi-Fi before systemd, boots into a target with only what the speaker needs,
+#   and starts udev, journal, networkd and the rest after it. It lives in
+#   /usr/local/lib/speaker-boot; "init=" in cmdline.txt is its only switch. If it ever fails,
+#   delete that one word there (the card's boot partition opens on any PC) for a normal boot.
 set -eu
 cd "$(dirname "$0")"
 [ "$(id -u)" = 0 ] || { echo "run with sudo" >&2; exit 1; }
@@ -42,8 +49,62 @@ S=/etc/systemd/system
 CFG=/boot/firmware/config.txt CMD=/boot/firmware/cmdline.txt
 WPA=/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
 KARGS="panic=10 initcall_blacklist=trace_eval_init,init_kprobe_trace"
+FAST=/usr/local/lib/speaker-boot BOOT=/boot/firmware
+FASTARGS="rfkill.default_state=1 init=$FAST/init"
+
+add_args() { for w in $2; do tr ' ' '\n' < "$1" | grep -qxF "$w" || sed -i "1s#\$# $w#" "$1"; done; }
+del_args() { for w in $2; do sed -i "1s# $w\\( \\|\$\\)#\\1#" "$1"; done; }
+try_off() { ! grep -qs "^cmdline=speaker-try.txt" $BOOT/tryboot.txt || rm -f $BOOT/tryboot.txt $BOOT/speaker-try.txt; }
+fast_possible() {
+	net=$(grep -lx "Name=wlan0" /etc/systemd/network/*.network 2>/dev/null | head -1)
+	[ -f $WPA ] && [ -n "$net" ] && grep -qxE 'DHCP=(yes|ipv4)' "$net" &&
+		systemctl -q is-enabled systemd-networkd.service && command -v busybox >/dev/null &&
+		! tr ' ' '\n' < $CMD | grep '^init=' | grep -qvxF "init=$FAST/init"
+}
+# Install the fast boot's files, all in $FAST but for the kernel hooks. Does not switch it on.
+fast_install() {
+	rm -rf $FAST/units; install -d $FAST; cp -r fast/units $FAST/; chmod -R u=rwX,go=rX $FAST/units
+	for f in init early wifi sound airplay bluetooth modules; do install -m 0755 fast/$f $FAST/$f; done
+	getent passwd nqptp >/dev/null || useradd -r -M -U -d /nonexistent -s /usr/sbin/nologin nqptp
+	# systemd loads every unit that a loaded unit mentions; through these four that would be
+	# 140 more (1.2 s). So: copies of the installed ones without those mentions.
+	copy() { { echo "# Made by boot-tune.sh from /usr/lib/systemd/system, see there."; sed "$2" "/usr/lib/systemd/system/$1"; } > "$FAST/units/$1"; }
+	copy systemd-journald.service '/^\(Before\|Conflicts\)=/d; s/^After=.*/After=speaker-rest.service systemd-journald.socket/'
+	copy systemd-journald.socket '/^\(Before\|After\)=/d'
+	copy systemd-journald-dev-log.socket '/^\(Before\|After\)=/d'
+	copy emergency.service '/=rescue\.service$/d'
+	ln -sf /dev/null $FAST/units/systemd-journal-flush.service # the journal is in RAM
+	SYSTEMD_UNIT_PATH=$FAST/units: systemd-analyze verify --man=no $FAST/units/speaker.target
+	echo "Unpacking the kernel modules in use (~20 s)..."
+	for m in $(cut -d' ' -f1 /proc/modules); do
+		f=$(modinfo -n "$m" 2>/dev/null) && f=${f##*/} && echo "/${f%.xz}.xz"
+	done > $FAST/modules.list
+	$FAST/modules
+	[ -e "$FAST/kmod/lib/modules/$(uname -r)/modules.dep.bin" ] || echo "No uncompressed modules: the fast boot will be ~1 s slower." >&2
+	for d in postinst.d postrm.d; do ln -sf $FAST/modules /etc/kernel/$d/zz-speaker-modules; done
+	sync
+}
+fast_off() {
+	del_args $CMD "$FASTARGS"; try_off; sync
+	rm -f /etc/kernel/postinst.d/zz-speaker-modules /etc/kernel/postrm.d/zz-speaker-modules
+	rm -rf $FAST
+}
+
+if [ "${1:-}" = "--try" ]; then
+	fast_possible || { echo "The fast boot needs wlan0 on systemd-networkd with DHCP (os-setup.sh)." >&2; exit 1; }
+	try_off
+	[ ! -e $BOOT/tryboot.txt ] || { echo "$BOOT/tryboot.txt exists and is not ours." >&2; exit 1; }
+	fast_install
+	tr -d '\n' < $CMD > $BOOT/speaker-try.txt; echo >> $BOOT/speaker-try.txt
+	add_args $BOOT/speaker-try.txt "$FASTARGS speaker.try"
+	{ cat $CFG; printf '\n[all]\ncmdline=speaker-try.txt\n'; } > $BOOT/tryboot.txt
+	sync
+	echo "Ready. One test boot: sudo reboot '0 tryboot'. Any boot after it is a normal one."
+	exit 0
+fi
 
 if [ "${1:-}" = "--undo" ]; then
+	fast_off
 	for g in $GENS; do rm -f "/etc/systemd/system-generators/$g"; done
 	rm -f /etc/modprobe.d/speaker-no-camera.conf
 	rm -f /etc/systemd/journald.conf.d/99-speaker-volatile.conf
@@ -105,6 +166,14 @@ if [ "$(uname -m)" = armv6l ]; then
 	for w in $KARGS; do tr ' ' '\n' < $CMD | grep -qxF "$w" || sed -i "1s/\$/ $w/" $CMD; done
 fi
 grep -q '^gpu_mem' $CFG || sed -i '1i # boot-tune.sh: the small GPU firmware, 44 MB more RAM\ngpu_mem=16' $CFG
+if fast_possible; then
+	fast_install
+	add_args $CMD "$FASTARGS"
+else
+	echo "Fast boot not used: it needs wlan0 on systemd-networkd with DHCP (os-setup.sh)."
+	fast_off
+fi
+try_off
 # Without --now: the running sshd (and this session) are left alone until the reboot.
 systemctl --no-reload enable ssh.socket && systemctl --no-reload disable ssh.service
 systemctl daemon-reload

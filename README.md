@@ -6,8 +6,8 @@ mixer, with one volume control, and a small web page to set it up.
 
 It is built for the Zero W's limits (one ARMv6 core, 512 MB of RAM, Wi-Fi and Bluetooth
 on one chip): under **100 MB of RAM in use**, **~7% CPU when idle** and **~25% while
-Bluetooth plays**, the web UI costs nothing until it is opened, the sound
-card is usable **13 s** and Wi-Fi **17 s** after the kernel starts, and Bluetooth plays about **128 ms** after a PipeWire
+Bluetooth plays**, the web UI costs nothing until it is opened, AirPlay answers **7 s** after
+the kernel starts and Bluetooth is ready after **10 s**, and Bluetooth plays about **128 ms** after a PipeWire
 laptop sends it (see [Boot time](#boot-time), [Bluetooth latency](#bluetooth-latency) and
 [Performance](#performance)).
 
@@ -100,6 +100,9 @@ for a new card start with [Replicate from scratch](#replicate-from-scratch).
    ```sh
    ssh user@raspberrypi.local sudo speaker-deploy/boot-tune.sh
    ```
+
+   With `--try` it changes nothing a normal boot uses and only prepares one test boot of the
+   [fast boot](#boot-time): `sudo reboot '0 tryboot'`. Any boot after that is a normal one.
 
 Then open `http://raspberrypi.local/`.
 
@@ -294,24 +297,55 @@ mixer.
 
 ### Boot time
 
-`deploy/boot-tune.sh` puts the sound card, Wi-Fi and Bluetooth first on the Zero W's one
-core and leaves out, or starts later, what a speaker does not need while it boots. It also
-keeps the journal in RAM (capped at 8 MB), runs the CPU at full speed (`performance`
-governor) and keeps the Wi-Fi address through a brief loss of the link. `--undo` reverts it.
+The Zero W has one core, so the order decides the speed. `deploy/boot-tune.sh` does two things;
+`--undo` reverts both:
+
+- **Tuning.** Leaves out, or starts later, what a speaker does not need while it boots. It also
+  keeps the journal in RAM (capped at 8 MB), runs the CPU at full speed (`performance`
+  governor) and keeps the Wi-Fi address through a brief loss of the link.
+- **Fast boot** (`deploy/fast/`). The speaker starts first and the rest of the system after it. It
+  needs Wi-Fi as `os-setup.sh` sets it up, with DHCP; otherwise it is left out.
+
 Seconds since the kernel started, on a Zero W:
 
-| | Stock-like (first version) | Previous version | Now |
+| | Stock-like (first version) | Tuned, normal boot | Fast boot |
 |---|---|---|---|
-| Sound card usable | – | 35.6 | **12.9** |
-| Wi-Fi address | ~27.5 | 26.4 | **16.6** |
-| DLNA player running | – | 30.8 | **22.0** |
-| Bluetooth ready | ~50 | 36.3 | **23.1** |
-| systemd "startup finished" | ~34 | 24.0 | **17.1** |
+| Sound card usable | – | 15.9 | **3.8** |
+| Wi-Fi address | ~27.5 | 16.8 | **5.0** |
+| AirPlay answers | – | 17.3 | **6.8** |
+| AirPlay announced (mDNS) | – | 18.2 | **8.4** |
+| DLNA player running | – | 21.9 | **9.8** |
+| Bluetooth ready | ~50 | 22.8 | **10.2** |
+| Rest of the system up (`multi-user.target`) | ~34 | **16.9** | 20.0 |
 
 Seen from a PC, from the moment a rebooting speaker stops answering until AirPlay answers
-again: 36.7 → **26–27.5 s**, and before, it could only play once the sound card was there, about
-9 s later still. A PC that was connected over Bluetooth is called back 1–5 s after "Bluetooth ready"
-(it depends on when the PC listens; a missed call is repeated after ~10 s).
+again: 26.8 → **12.6–12.9 s**. A PC that was connected over Bluetooth is called back 1–5 s after
+"Bluetooth ready" (it depends on when the PC listens; a missed call is repeated after ~10 s).
+
+#### How the fast boot works
+
+```mermaid
+flowchart TD
+  K["Linux kernel"] --> I["init (our script)"]
+  I -- "starts in the background" --> E["early: drivers, sound card,<br/>wpa_supplicant, first address"]
+  I -- "becomes" --> S["systemd: speaker.target"]
+  S --> A["dbus, avahi, nqptp,<br/>shairport-sync (AirPlay)"]
+  A -- "once AirPlay listens" --> D["upmpdcli → mpd (DLNA)"]
+  A -- "once AirPlay listens" --> B["speaker-bt-start → bluetoothd<br/>→ speaker-bt"]
+  E -. "address" .-> D & B
+  D & B --> R["speaker-rest"]
+  R --> M["multi-user.target: journal, udev,<br/>networkd, cron, ssh"]
+```
+
+[`docs/boot.html`](docs/boot.html) shows it in detail, with times. Everything is in
+`/usr/local/lib/speaker-boot`, and one word in `cmdline.txt` switches it on:
+`init=/usr/local/lib/speaker-boot/init`. **If it ever fails, delete that word** (the card's
+`bootfs` partition opens on any PC): the Pi then boots the normal way, which uses nothing from
+that directory.
+
+Tested on the reference setup (Zero W, ICUSBAUDIO2D): also with Wi-Fi missing for the first 45 s
+(Bluetooth ready after 16 s, AirPlay as soon as Wi-Fi is there) and with a root file system that
+is not marked clean (systemd checks it as usual). Not tested yet: I2S DACs, and a kernel upgrade.
 
 <details>
 <summary>Findings</summary>
@@ -328,9 +362,28 @@ again: 36.7 → **26–27.5 s**, and before, it could only play once the sound c
   drivers load first, 136 devices are replayed, and udev handles two at a time in order
   instead of ten at once (`speaker-udev-trigger.conf`): 5.4 s of CPU. Masking 44 rule files
   for hardware that is not there would save only ~0.3 s more: not done.
-- `speaker-bt-start.service` starts Bluetooth instead of udev's `bluetooth.target`. It used
-  to wait for the Wi-Fi address (same chip, same core: Wi-Fi came ~5 s later otherwise). With
-  the lighter boot both start together: no loss for Wi-Fi, Bluetooth ready 1 s sooner.
+- `speaker-bt-start.service` starts Bluetooth instead of udev's `bluetooth.target`. Both radios
+  are one chip: `speaker-bt` calling back its senders while Wi-Fi joins can make the access point
+  reject it (one normal boot had an address only after 28.7 s, with a missed first scan and slow
+  DHCP as well). In the fast boot it waits for the address, but not beyond 14 s.
+- Fast boot: a CPU profile of its first version showed the core busy from 5.5 s on, not waiting
+  for the card. Getting one DHCP lease through udev and networkd cost ~2 s of CPU, so BusyBox's `udhcpc`
+  gets the first one; networkd takes the same lease over later without dropping the address
+  (`KeepConfiguration=static`).
+- Fast boot: `wpa_supplicant` starts before systemd, because joining is mostly waiting. Its unit
+  then moves the running process into its own cgroup and supervises it as usual.
+- Fast boot: systemd loads every unit that a loaded unit mentions. `speaker.target` first brought
+  in 171, through `Before=sysinit.target` in journald's units, `After=sound.target`, and
+  `local-fs.target` → `emergency.target` → `rescue.service`. Without those mentions it is under
+  50, and loading them takes 0.6 s instead of 1.8 s.
+- Raspberry Pi OS starts the Wi-Fi radio blocked (`rfkill default_state=0`) until systemd-rfkill
+  restores the saved state: `rfkill.default_state=1`.
+- The kernel's modules are xz-compressed: ~0.8 s of CPU for those the speaker loads. The fast boot
+  has uncompressed copies of its own, renewed by a kernel hook (`deploy/fast/modules`).
+- An uncompressed kernel image would not help: it saves ~0.7 s of unpacking, but the firmware
+  reads it at 14 MB/s and needs about as much longer to load it.
+- In the fast boot the journal starts at ~10 s. Earlier messages of the speaker's services are
+  kept, but most carry the time at which the journal read them.
 - shairport-sync listened ~5 s after the network was up: Debian's libavcodec loads ~100
   libraries (x265, X11, ...) from the SD card. `build-mpd.sh` builds the three FFmpeg
   libraries it needs with only AAC, ALAC and PCM (1.2 MB, bit-identical output), and
@@ -344,7 +397,11 @@ again: 36.7 → **26–27.5 s**, and before, it could only play once the sound c
 - `StartupCPUWeight=` on the receivers got the address ~2 s earlier but delayed everything
   else more: not used.
 - sshd via `ssh.socket`: userspace 23.3 → 20.3 s; readiness milestones gained ~0–1 s.
-- Measure without SSH polling during boot; on one core it skews the numbers.
+- Measure with `tools/bench/boot.py`: it reboots the Pi, watches from the PC and logs in only once
+  the boot has settled. SSH polling during boot skews the numbers on one core.
+- Never restart with `echo u` and `echo b > /proc/sysrq-trigger`. The forced read-only remount
+  marked the root file system as faulty while deleted files were still open; the kernel then
+  could not mount it and rebooted in a loop until the card was repaired in a PC (`e2fsck -f -p`).
 - The camera and codec drivers' `install … /bin/true` lines stop loads by name, but udev
   loads them by alias and modprobe loads their dependencies (videodev, videobuf2,
   v4l2_mem2mem) before it gets to `install`; `blacklist` is checked first, so those stay out
@@ -434,8 +491,10 @@ dropout soak) and `tools/bench/compare.py BEFORE AFTER` prints the table.
 | `build-mpd.sh` | Cross-compiles the minimal MPD with a static, audio-only FFmpeg, and the slim FFmpeg libraries for shairport-sync (`deploy/av/`) |
 | `pi-build.sh`, `patches/` | Builds nqptp and shairport-sync (AirPlay 2) on the Pi, pinned and patched |
 | `deploy/` | `os-setup.sh` (base OS), `install.sh`, `boot-tune.sh`, systemd units and drop-ins, MPD and FFmpeg binary target |
-| `tools/` | `latency-meter.py` (end-to-end Bluetooth latency), `bench/` (before/after benchmark) |
+| `deploy/fast/` | The fast boot: `init` and `early` (before systemd), their helpers, and its systemd units |
+| `tools/` | `latency-meter.py` (end-to-end Bluetooth latency), `bench/` (before/after benchmark; `boot.py` measures boot times) |
 | `docs/stack.html` | Illustrated overview of the stack |
+| `docs/boot.html` | Boot sequence: what starts what, with times |
 
 ## Security
 

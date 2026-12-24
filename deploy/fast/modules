@@ -1,0 +1,17 @@
+#!/bin/sh
+# Kernel hook (postinst.d, postrm.d; $1 = kernel version), also run by boot-tune.sh. The kernel's
+# modules are xz-compressed, slow to unpack on the Zero W (0.8 s of CPU for those the speaker
+# loads). This keeps uncompressed copies of them (names in modules.list) in a tree of its own,
+# used only by early; the system's modules are not touched. Made anew for every installed
+# kernel; where they are missing, early loads the system's.
+B=/usr/local/lib/speaker-boot
+K=${1:-$(uname -r)} S=/lib/modules/${1:-$(uname -r)} D=$B/kmod/lib/modules/${1:-$(uname -r)}
+rm -rf "$D"
+case $0 in *postrm.d*) exit 0 ;; esac
+[ -s $B/modules.list ] && [ -d "$S/kernel" ] || exit 0
+[ "${K##*-}" = "$(uname -r | sed 's/.*-//')" ] || exit 0 # other boards' kernels
+mkdir -p "$D/speaker" && cp "$S"/modules.builtin* "$S/modules.order" "$D/" || exit 0
+find "$S/kernel" -name '*.ko.xz' | grep -F -f $B/modules.list | while read -r f; do
+	xz -dc "$f" > "$D/speaker/$(basename "$f" .xz)" || exit 1
+done && depmod -b $B/kmod "$K" || rm -rf "$D"
+exit 0

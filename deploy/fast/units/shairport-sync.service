@@ -1,0 +1,24 @@
+# Replaces the unit that shairport-sync's "make install" writes, which waits for
+# network-online.target; avahi announces the speaker once Wi-Fi is up.
+[Unit]
+Description=Shairport Sync - AirPlay Audio Receiver
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+After=nqptp.service dbus.socket
+Wants=nqptp.service
+Requires=avahi-daemon.service
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/local/bin/shairport-sync
+ExecStartPost=/usr/local/lib/speaker-boot/airplay
+User=shairport-sync
+Group=shairport-sync
+LimitRTPRIO=5
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,20 @@
+# In place of the package's unit, which waits for udev. wpa_supplicant usually runs already
+# (see ../wifi).
+[Unit]
+Description=WPA supplicant (wlan0)
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=network.target shutdown.target
+After=shairport-sync.service
+
+[Service]
+Type=forking
+PIDFile=/run/speaker-boot/wpa_supplicant.pid
+ExecStart=/usr/local/lib/speaker-boot/wifi
+ExecReload=/bin/kill -HUP $MAINPID
+ExecStopPost=-/bin/rm -rf /run/speaker-boot/wpa-started
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

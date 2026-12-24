@@ -1,0 +1,12 @@
+# The rest of the system, once the speaker works. The second's wait
+# lets systemd finish (and time) speaker.target first.
+[Unit]
+Description=Start the rest of the system
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+After=shairport-sync.service speaker-early.service upmpdcli.service mpd.service
+After=speaker-bt-start.service speaker-bt.service
+
+[Service]
+ExecStart=/bin/sh -c 'sleep 1; exec systemctl start --no-block multi-user.target'

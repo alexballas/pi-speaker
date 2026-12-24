@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pi speaker boot sequence</title>
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#121212);--ink:light-dark(#171717,#ededed);--soft:light-dark(#5f5f5f,#a8a8a8);--card:light-dark(#fff,#1e1e1e);--lane:light-dark(#f3f3f4,#262626);--rule:light-dark(#d4d4d4,#454545)}
+body{margin:0;padding:clamp(20px,5vw,56px) 16px;background:var(--bg);color:var(--ink);font-family:system-ui,sans-serif}
+.w{overflow-x:auto} svg{display:block;width:100%;min-width:640px;height:auto}
+text{fill:var(--ink);font-family:system-ui,sans-serif}
+.n{font-size:14px;font-weight:600} .mono{font-family:ui-monospace,monospace;font-size:13px}
+.s,.l{font-size:12px;fill:var(--soft)} .lh{font-size:15px;font-weight:600}
+.b{fill:var(--card);stroke:var(--rule)} .k{stroke:var(--ink);stroke-width:1.5}
+.lane{fill:var(--lane)} .r{fill:var(--ink)} .rt{font-size:12px;font-weight:600;fill:var(--bg)}
+.a,.a0,.d{fill:none;stroke:var(--ink);stroke-width:1.4} .d{stroke:var(--soft);stroke-dasharray:4 4}
+.key{display:flex;flex-wrap:wrap;gap:6px 20px;font-size:13px;color:var(--soft);margin:0 0 14px} .key svg{display:inline-block;width:34px;min-width:0;height:10px;vertical-align:middle;margin-right:6px}
+main{max-width:820px;margin:0 auto}
+h1{font-size:clamp(26px,5vw,34px);font-weight:600;line-height:1.15;margin:0 0 10px}
+h2{font-size:20px;font-weight:600;margin:36px 0 10px}
+p{font-size:16px;line-height:1.55;margin:0 0 18px;max-width:66ch}
+code{font-family:ui-monospace,monospace;font-size:.92em}
+table{border-collapse:collapse;width:100%;font-size:15px;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:8px 12px 8px 0;border-bottom:1px solid var(--rule)} th{font-weight:600} th+th,td+td{text-align:right;padding-right:0;width:24%}
+</style>
+</head>
+<body>
+<main>
+<h1>Pi speaker boot sequence</h1>
+<p>What starts what in the fast boot on a Raspberry Pi Zero W. It has one processor core, so the order decides the speed: the speaker first, everything else after it.</p>
+<div class="key"><span><svg viewBox="0 0 34 10"><path class="a" d="M0 5H32"/></svg>starts, or next step</span><span><svg viewBox="0 0 34 10"><path class="d" d="M0 5H32"/></svg>waits for, or happens later</span><span>Times are seconds after the kernel starts</span></div>
+<div class="w"><svg viewBox="-1 0 762 1194" role="img" aria-label="Fast boot sequence: the kernel starts init, init starts early in the background and becomes systemd, systemd starts AirPlay first, then Bluetooth and DLNA, then the rest of the system"><defs>
+<marker id="ma" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:var(--ink)"/></marker>
+<marker id="md" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L8 4L0 8z" style="fill:var(--soft)"/></marker></defs>
+<rect class="b" x="230" y="2" width="300" height="46" rx="8"/>
+<text class="n" x="242" y="23">Linux kernel</text>
+<text class="s" x="242" y="40">0 s: opens the SD card</text>
+<path class="a" d="M380 48 L380 82" marker-end="url(#ma)"/>
+<rect class="b k" x="230" y="84" width="300" height="62" rx="8"/>
+<text class="n mono" x="242" y="105">init</text>
+<text class="s" x="242" y="122">1.9 s: our script. Starts early in the</text>
+<text class="s" x="242" y="137">background, then becomes systemd (2.8 s)</text>
+<path class="a" d="M230 115 L180 115 L180 184" marker-end="url(#ma)"/>
+<text class="l" x="172" y="140" text-anchor="end">starts</text>
+<path class="a" d="M530 115 L585 115 L585 184" marker-end="url(#ma)"/>
+<text class="l" x="593" y="140" text-anchor="start">becomes</text>
+<rect class="lane" x="0" y="186" width="362" height="384" rx="12"/><text class="lh" x="16" y="210">early</text><text class="s" x="16" y="227">Starts all of these while systemd is still loading</text>
+<rect class="lane" x="398" y="186" width="362" height="384" rx="12"/><text class="lh" x="414" y="210">systemd</text><text class="s" x="414" y="227">Service manager. First services start at 5.6 s</text>
+<rect class="b" x="16" y="246" width="158" height="94" rx="8"/>
+<text class="n mono" x="28" y="267">sound</text>
+<text class="s" x="28" y="284">USB sound driver,</text>
+<text class="s" x="28" y="299">access and volume</text>
+<rect class="r" x="28" y="312" width="83" height="20" rx="10"/><text class="rt" x="36" y="326">ready 3.8 s</text>
+<rect class="b" x="188" y="246" width="158" height="48" rx="8"/>
+<text class="n mono" x="200" y="267">brcmfmac</text>
+<text class="s" x="200" y="284">Wi-Fi driver</text>
+<path class="a" d="M267 294 L267 316" marker-end="url(#ma)"/>
+<rect class="b" x="188" y="318" width="158" height="62" rx="8"/>
+<text class="n mono" x="200" y="339">wifi</text>
+<text class="s" x="200" y="356">starts wpa_supplicant,</text>
+<text class="s" x="200" y="371">which joins your Wi-Fi</text>
+<path class="a" d="M267 380 L267 464" marker-end="url(#ma)"/>
+<rect class="b" x="188" y="466" width="158" height="90" rx="8"/>
+<text class="n mono" x="200" y="487">udhcpc</text>
+<text class="s" x="200" y="504">asks the router</text>
+<text class="s" x="200" y="519">for an address</text>
+<rect class="r" x="200" y="528" width="95" height="20" rx="10"/><text class="rt" x="208" y="542">address 5.0 s</text>
+<rect class="b" x="16" y="396" width="158" height="62" rx="8"/>
+<text class="n mono" x="28" y="417">hci_uart</text>
+<text class="s" x="28" y="434">Bluetooth driver,</text>
+<text class="s" x="28" y="449">loads its firmware</text>
+<rect class="b" x="414" y="246" width="330" height="48" rx="8"/>
+<text class="n mono" x="426" y="267">speaker.target</text>
+<text class="s" x="426" y="284">short list: only what the speaker needs</text>
+<path class="a" d="M464 294 L464 316" marker-end="url(#ma)"/>
+<path class="a" d="M579 294 L579 316" marker-end="url(#ma)"/>
+<path class="a" d="M694 294 L694 316" marker-end="url(#ma)"/>
+<rect class="b" x="414" y="318" width="100" height="62" rx="8"/>
+<text class="n mono" x="426" y="339">dbus</text>
+<text class="s" x="426" y="356">messages</text>
+<rect class="b" x="529" y="318" width="100" height="62" rx="8"/>
+<text class="n mono" x="541" y="339">avahi</text>
+<text class="s" x="541" y="356">announces</text>
+<text class="s" x="541" y="371">the name</text>
+<rect class="b" x="644" y="318" width="100" height="62" rx="8"/>
+<text class="n mono" x="656" y="339">nqptp</text>
+<text class="s" x="656" y="356">AirPlay</text>
+<text class="s" x="656" y="371">clock</text>
+<path class="d" d="M464 380 L464 400" marker-end="url(#md)"/>
+<path class="d" d="M579 380 L579 400" marker-end="url(#md)"/>
+<path class="d" d="M694 380 L694 400" marker-end="url(#md)"/>
+<rect class="b k" x="414" y="402" width="330" height="76" rx="8"/>
+<text class="n mono" x="426" y="423">shairport-sync</text>
+<text class="s" x="426" y="440">AirPlay</text>
+<rect class="r" x="426" y="450" width="95" height="20" rx="10"/><text class="rt" x="434" y="464">answers 6.8 s</text>
+<rect class="b" x="414" y="494" width="330" height="62" rx="8"/>
+<text class="n mono" x="426" y="515">speakerd.socket</text>
+<text class="s" x="426" y="532">listens for the web page; starts speakerd</text>
+<text class="s" x="426" y="547">on the first visit</text>
+<path class="a" d="M404 270 L404 525 L412 525" marker-end="url(#ma)"/>
+<path class="a" d="M404 440 L412 440" marker-end="url(#ma)"/>
+<path class="a0" d="M414 270 L404 270"/>
+<path class="a" d="M579 570 L579 602" marker-end="url(#ma)"/>
+<text class="l" x="587" y="592" text-anchor="start">once AirPlay listens</text>
+<rect class="lane" x="0" y="604" width="760" height="262" rx="12"/><text class="lh" x="16" y="628">After AirPlay</text><text class="s" x="16" y="645">So AirPlay gets the processor first</text>
+<path class="d" d="M228 556 L228 662" marker-end="url(#md)"/>
+<text class="l" x="236" y="592" text-anchor="start">address</text>
+<rect class="b" x="16" y="664" width="224" height="62" rx="8"/>
+<text class="n mono" x="28" y="685">speaker-early</text>
+<text class="s" x="28" y="702">waits until there is an address,</text>
+<text class="s" x="28" y="717">12 s at most</text>
+<rect class="b" x="16" y="740" width="224" height="62" rx="8"/>
+<text class="n mono" x="28" y="761">wpa_supplicant@wlan0</text>
+<text class="s" x="28" y="778">systemd takes charge of the Wi-Fi</text>
+<text class="s" x="28" y="793">program that is already running</text>
+<path class="d" d="M240 688 L260 688" marker-end="url(#md)"/>
+<rect class="b" x="262" y="664" width="230" height="48" rx="8"/>
+<text class="n mono" x="274" y="685">upmpdcli</text>
+<text class="s" x="274" y="702">DLNA: visible to phones and PCs</text>
+<path class="a" d="M377 712 L377 792" marker-end="url(#ma)"/>
+<text class="l" x="385" y="756" text-anchor="start">starts on connect</text>
+<rect class="b k" x="262" y="794" width="230" height="60" rx="8"/>
+<text class="n mono" x="274" y="815">mpd</text>
+<rect class="r" x="274" y="826" width="83" height="20" rx="10"/><text class="rt" x="282" y="840">ready 9.8 s</text>
+<rect class="b" x="514" y="664" width="230" height="48" rx="8"/>
+<text class="n mono" x="526" y="685">speaker-bt-start</text>
+<text class="s" x="526" y="702">waits for driver and address</text>
+<path class="a" d="M629 712 L629 728" marker-end="url(#ma)"/>
+<rect class="b" x="514" y="730" width="230" height="46" rx="8"/>
+<text class="n mono" x="526" y="751">bluetoothd</text>
+<text class="s" x="526" y="768">Bluetooth service</text>
+<path class="a" d="M629 776 L629 792" marker-end="url(#ma)"/>
+<rect class="b k" x="514" y="794" width="230" height="60" rx="8"/>
+<text class="n mono" x="526" y="815">speaker-bt</text>
+<rect class="r" x="526" y="826" width="89" height="20" rx="10"/><text class="rt" x="534" y="840">ready 10.2 s</text>
+<path class="a" d="M380 866 L380 900" marker-end="url(#ma)"/>
+<text class="l" x="390" y="887" text-anchor="start">all of these ready</text>
+<rect class="b" x="230" y="902" width="300" height="48" rx="8"/>
+<text class="n mono" x="242" y="923">speaker-rest</text>
+<text class="s" x="242" y="940">about 11 s: starts everything else</text>
+<path class="a" d="M380 950 L380 976" marker-end="url(#ma)"/>
+<rect class="lane" x="0" y="978" width="760" height="140" rx="12"/><text class="lh" x="16" y="1002">multi-user.target</text><text class="s" x="16" y="1019">The rest of the system, all up at 20.0 s</text>
+<rect class="b" x="16" y="1036" width="140" height="66" rx="8"/>
+<text class="n mono" x="28" y="1057">journald</text>
+<text class="s" x="28" y="1074">system log</text>
+<rect class="b" x="163" y="1036" width="140" height="66" rx="8"/>
+<text class="n mono" x="175" y="1057">udevd</text>
+<text class="s" x="175" y="1074">other devices</text>
+<rect class="b" x="310" y="1036" width="140" height="66" rx="8"/>
+<text class="n mono" x="322" y="1057">networkd</text>
+<text class="s" x="322" y="1074">takes over</text>
+<text class="s" x="322" y="1089">the address</text>
+<rect class="b" x="457" y="1036" width="140" height="66" rx="8"/>
+<text class="n mono" x="469" y="1057">cron</text>
+<text class="s" x="469" y="1074">scheduled</text>
+<text class="s" x="469" y="1089">jobs</text>
+<rect class="b" x="604" y="1036" width="140" height="66" rx="8"/>
+<text class="n mono" x="616" y="1057">ssh</text>
+<text class="s" x="616" y="1074">remote</text>
+<text class="s" x="616" y="1089">logins</text>
+<path class="d" d="M380 1118 L380 1142" marker-end="url(#md)"/>
+<text class="l" x="390" y="1135" text-anchor="start">45 s after start</text>
+<rect class="b" x="230" y="1144" width="300" height="48" rx="8"/>
+<text class="n mono" x="242" y="1165">speaker-late.timer</text>
+<text class="s" x="242" y="1182">clock sync and login manager</text>
+</svg></div>
+<h2>Compared with the normal boot</h2>
+<table>
+<tr><th>Seconds after the kernel starts</th><th>Normal</th><th>Fast</th></tr>
+<tr><td>Sound card ready</td><td>15.9</td><td>3.8</td></tr>
+<tr><td>Wi-Fi address</td><td>16.8</td><td>5.0</td></tr>
+<tr><td>AirPlay answers</td><td>17.3</td><td>6.8</td></tr>
+<tr><td>DLNA ready</td><td>21.9</td><td>9.8</td></tr>
+<tr><td>Bluetooth ready</td><td>22.8</td><td>10.2</td></tr>
+<tr><td>Rest of the system up</td><td>16.9</td><td>20.0</td></tr>
+</table>
+<p style="margin-top:18px">In the normal boot the kernel starts systemd directly, and AirPlay waits about 11 s for general system setup. The switch between the two is one word in <code>cmdline.txt</code>: <code>init=/usr/local/lib/speaker-boot/init</code>.</p>
+</main>
+</body>
+</html>

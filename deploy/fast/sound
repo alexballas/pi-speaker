@@ -1,0 +1,10 @@
+#!/bin/sh
+# What udev does for a sound card, without udev (it starts later): access for the audio
+# group and the saved volume.
+n=0
+until [ -e /dev/snd/controlC0 ] && [ -e /dev/snd/pcmC0D0p ]; do
+	n=$((n + 1)); [ $n -lt 100 ] || exit 0
+	busybox sleep 0.1
+done
+chgrp audio /dev/snd/*[0-9]*; chmod 660 /dev/snd/*[0-9]*
+exec /usr/sbin/alsactl -L -E HOME=/run/alsa -E XDG_RUNTIME_DIR=/run/alsa/runtime restore

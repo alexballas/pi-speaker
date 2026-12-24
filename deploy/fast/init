@@ -1,0 +1,37 @@
+#!/bin/sh
+# init= wrapper, and the only switch of the fast boot: with "init=/usr/local/lib/speaker-boot/init"
+# in cmdline.txt the Pi boots into speaker.target from units/ here; without it, the classic way,
+# which uses nothing of this directory. Starts what the speaker waits longest for (drivers,
+# sound card, Wi-Fi: see early) while systemd is still loading, then becomes systemd. Nothing
+# here may stop the boot: whatever fails, systemd does later, only slower.
+D=/usr/local/lib/speaker-boot b=busybox
+$b mount -t proc proc /proc
+read -r cmdline < /proc/cmdline
+case " $cmdline " in *" systemd.unit="*|*" rescue "*|*" emergency "*|*" single "*) exec /sbin/init "$@" ;; esac
+[ -e $D/units/speaker.target ] || exec /sbin/init "$@"
+$b mount -t sysfs -o nosuid,nodev,noexec sysfs /sys
+$b mount -t tmpfs -o mode=755,nosuid,nodev,strictatime,size=20%,nr_inodes=800k tmpfs /run
+# Root is still read-only. If its superblock says "clean" (magic ef53, state 1; the kernel has
+# replayed the journal) make it writable. If not, leave it to systemd-fsck-root.service.
+while read -r _ _ dev _ mnt _; do [ "$mnt" = / ] && break; done < /proc/self/mountinfo
+while read -r maj min _ name; do
+	[ "$maj:$min" = "$dev" ] || continue
+	[ "$($b hexdump -s 1080 -n 4 -e '2/2 "%x "' "/dev/$name")" = "ef53 1" ] && $b mount -o remount,rw,noatime /
+	break
+done < /proc/partitions
+$D/early &
+# For this boot only, so in /run: the receivers that are enabled (web UI) start with
+# speaker.target; two generators the speaker does not need are masked (70 ms each).
+W=/run/systemd/system/speaker.target.wants G=/run/systemd/system-generators
+$b mkdir -p $W $G
+set --
+for u in multi-user/shairport-sync.service multi-user/nqptp.service multi-user/upmpdcli.service \
+	sockets/mpd.socket multi-user/speaker-bt-start.service sockets/speakerd.socket; do
+	[ ! -L "/etc/systemd/system/${u%/*}.target.wants/${u#*/}" ] || set -- "$@" "/etc/systemd/system/${u%/*}.target.wants/${u#*/}"
+done
+case " $cmdline " in *" speaker.try "*) set -- "$@" $D/units/speaker-try-guard.service ;; esac
+[ $# = 0 ] || $b ln -s "$@" $W/
+$b ln -s /dev/null $G/systemd-debug-generator
+case $cmdline in *console=ttyAMA*|*console=ttyS*|*console=serial*) ;; *) $b ln -s /dev/null $G/systemd-getty-generator ;; esac
+export SYSTEMD_UNIT_PATH=$D/units:
+exec /sbin/init --unit=speaker.target

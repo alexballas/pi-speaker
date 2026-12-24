@@ -1,0 +1,17 @@
+#!/bin/sh
+# ExecStart of speaker-bt-start.service. bluetoothd must not start before the controller is
+# ready (its address reads as zeros until then): it logs "Failed to set mode" and stays
+# unusable until restarted.
+R=/run/speaker-boot
+modprobe hci_uart
+n=0
+while [ $n -lt 150 ]; do
+	case "$(hciconfig hci0 2>/dev/null)" in ""|*00:00:00:00:00:00*) n=$((n + 1)); sleep 0.2 ;; *) break ;; esac
+done
+# speaker-bt calls back the senders it knows. Both radios are one chip: while Wi-Fi is still
+# joining, those calls made it fail for seconds. So Wi-Fi first, but not later than 14 s.
+until [ ! -e $R/early ] || [ -e $R/online ]; do
+	read -r up _ < /proc/uptime; [ "${up%.*}" -lt 14 ] || break
+	sleep 0.1
+done
+exec systemctl start --no-block speaker-bt.service

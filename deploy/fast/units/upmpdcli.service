@@ -1,0 +1,20 @@
+# ../../upmpdcli.service, after AirPlay and with the address that early got.
+[Unit]
+Description=UPnP/DLNA renderer (upmpdcli + MPD)
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+Wants=mpd.socket
+After=mpd.socket avahi-daemon.service shairport-sync.service speaker-early.service
+
+[Service]
+User=upmpdcli
+CacheDirectory=upmpdcli
+ExecStart=/bin/sh -c '[ -e /run/speaker-boot/online ] || /usr/lib/systemd/systemd-networkd-wait-online -q -i wlan0 -4 --timeout=0; exec /usr/bin/upmpdcli -c /etc/upmpdcli.conf'
+Restart=always
+RestartSec=2
+# Nothing to save on exit; never let a lost MPD connection make a stop/restart hang.
+TimeoutStopSec=5
+
+[Install]
+WantedBy=multi-user.target

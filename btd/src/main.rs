@@ -24,7 +24,7 @@ use dbus::Message;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixDatagram, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
 use std::time::{Duration, Instant};
@@ -670,6 +670,15 @@ fn unblock_radio() {
     }
 }
 
+/// Tell systemd (Type=notify) that senders can connect now.
+fn notify_ready() {
+    if let Some(socket) = std::env::var_os("NOTIFY_SOCKET") {
+        if let Err(e) = UnixDatagram::unbound().and_then(|s| s.send_to(b"READY=1", socket)) {
+            eprintln!("notify: {e}");
+        }
+    }
+}
+
 fn main() -> Result<(), Error> {
     let cfg = Config::load();
     let mut bus = Channel::get_private(BusType::System)?;
@@ -701,6 +710,7 @@ fn main() -> Result<(), Error> {
     };
     d.setup(&cfg)?;
     println!("ready, not visible");
+    notify_ready();
     d.run(wake_r, rx)
 }
 

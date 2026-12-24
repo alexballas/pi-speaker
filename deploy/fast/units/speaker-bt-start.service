@@ -1,0 +1,17 @@
+# ../../speaker-bt-start.service, after AirPlay. The waits (for the controller, then for Wi-Fi)
+# are in ../bluetooth.
+[Unit]
+Description=Start Bluetooth
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+After=shairport-sync.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Nice=10
+ExecStart=/usr/local/lib/speaker-boot/bluetooth
+
+[Install]
+WantedBy=multi-user.target
